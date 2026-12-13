@@ -1,37 +1,56 @@
 # Omniscience
 
-> **Zero-RAG Forensic Intelligence for Codebases, Dependencies, Git History, and Autonomous Agent Runs**
+A Rust tool that packs a repository, its host-linked Cargo dependencies, its git history and agent run logs into one XML context bundle (`.omni`), then sends that bundle in a single request to SubQ Savant 1.4 (`subq-savant-1.4`) for cross-layer forensic questions. Built for SubQ ContextMax.
 
-Built for **SubQ ContextMax** (`#BuiltWithSavant`) and powered by **SubQ Savant 1.4** (`subq-savant-1.4`).
+Status: the packer, the offline benchmark and the CLI are tested. The SubQ calls are not exercised by any test here; they need your own `SUBQ_API_KEY`. Context size, retrieval accuracy and price figures about SubQ below are SubQ's published claims, not something this repo measures.
 
-## How Omniscience Uses SubQ Savant 1.4
+## What it does
 
-Omniscience eliminates chunked vector RAG and lossy context compaction by compiling a project's complete ground truth—active workspace source, transitive `Cargo.lock` dependency trees, full chronological git history, and raw autonomous agent flight logs—into a deterministic, cache-aligned **3.5M-token Context Bundle** (`.omni`).
+The bundle has four layers, filled in this order: agent traces, workspace, git history, dependencies. Budgets are shares of the packed ceiling (12% workspace, 34% dependencies, 29% git history, 25% traces). Budget a layer does not use moves to the layers packed after it, so a repo with no traces gives that space to the rest.
 
-1. **Single-Pass 4M-Token Ingestion:** `omni-packer` packs all four layers into a contiguous XML-delimited context window with 1-indexed line numbers, crate versions, commit hashes, and step anchors so `subq-savant-1.4` can perform cross-boundary multi-hop reasoning in one request.
-2. **Prefix Prompt Caching (`$0.01/1M` cached input):** `omni-subq` places the static 3.5M-token bundle strictly at the prefix of the prompt so subsequent queries, multi-pass forensic audits (`omni audit`), and interactive UI lookups reuse SubQ's KV/sparse-attention cache at ~$0.035 per query.
-3. **Zero-RAG vs. Chunked RAG Verification:** `omni bench` runs 5 planted cross-layer multi-hop needle scenarios side-by-side against a local 512-token top-K cosine RAG baseline (`omni-rag-baseline`) to verify multi-hop citation accuracy.
+- **Workspace:** every file the gitignore rules do not exclude (build and VCS directories are skipped), ordered manifests, source, tests, config, docs, fixtures. Files over 1 MiB are skipped. Lines are numbered. Secret-looking files (`.env*`, `*.pem`, `*.key`, `credentials*`, `id_*` and similar) are never packed; `.env.example`-style templates are.
+- **Dependencies:** `cargo metadata --locked` for the host target, normal dependencies only (no dev, build or other-platform crates). Crates are ordered by graph depth, then by how often the workspace refers to them, and are included whole or not at all. `--locked` means the target repo is never modified by packing.
+- **Git history:** newest commits first until the budget is spent, written oldest to newest, with a `history_window` element saying how many commits are in and how many older ones were left out. Lock files, binary diffs and secret-file diffs are replaced by a placeholder, and obvious secret patterns in diffs are redacted. `--no-git-history` leaves the layer out.
+- **Agent traces:** NDJSON, one step per line, anchored as `step_<n>` by source line number. Duplicate file names get a `#2` suffix. Missing files, directories and unexpanded globs are errors.
+
+Everything cut is declared: `truncation` elements list omitted files and crates, and every layer reports included/total in the `pack` output. Contents are CDATA, attributes are escaped, absolute local paths are not written.
+
+Tokens are counted with tiktoken's o200k_base. SubQ's tokenizer is unpublished, so the bundle is packed to 95% of `--max-tokens` to leave a margin; counts against SubQ may differ.
+
+Redaction is pattern-based. It will miss some secrets and may hide some harmless strings. Treat a bundle as sensitive and do not send one containing code you may not share.
 
 ## Quickstart
 
 ```bash
 export SUBQ_API_KEY="your_subq_key"
 
-# 1. Pack a repository + Cargo.lock deps + git history + agent NDJSON logs
-cargo run --release --bin omni -- pack /path/to/repo --traces ./logs/*.ndjson
+# 1. Pack. Put the repo before --traces; the shell expands the glob.
+cargo run --release --bin omni -- pack /path/to/repo --traces ./logs/*.ndjson --out /tmp/bundle.omni
+#    --no-git-history and --no-dependencies leave a layer out. --max-tokens defaults to 3600000.
 
-# 2. Ask a cross-layer question (warms prefix cache on pass 1, ~$0.035/query after)
-cargo run --release --bin omni -- ask "Did any agent step touch code paths tied to previously reverted commits?"
+# 2. Ask a cross-layer question about the bundle
+cargo run --release --bin omni -- ask "Did any agent step touch code paths tied to previously reverted commits?" --bundle /tmp/bundle.omni
 
-# 3. Run the 3-pass automated forensic sweep (Taint, Temporal Regressions, Agent Drift)
-cargo run --release --bin omni -- audit
+# 3. Run the 3-pass sweep (taint, temporal regressions, agent drift)
+cargo run --release --bin omni -- audit --bundle /tmp/bundle.omni
 
-# 4. Run the built-in 5-needle multi-hop benchmark (SubQ Savant 1.4 vs. Chunked RAG)
-cargo run --release --bin omni -- bench --live
+# 4. Offline needle benchmark: BM25 retrieval over a synthetic suite (no key needed)
+cargo run --release --bin omni -- bench
+#    --live also asks SubQ and scores whether its answer cites each anchor
 
-# 5. Launch the local interactive web dashboard (http://127.0.0.1:9998)
-cargo run --release --bin omni -- ui --bundle bundle.omni
+# 5. Local dashboard (http://127.0.0.1:9998)
+cargo run --release --bin omni -- ui --bundle /tmp/bundle.omni
 ```
+
+Keep the output file outside the repo being packed.
+
+## Benchmark
+
+`omni bench` plants five facts across the four layers of a generated bundle, among filler and look-alike distractors, and checks which anchors (file:line, commit, crate@version, trace step) a retriever's top 5 chunks contain. The retriever is BM25 over structure-aware chunks of about 2048 characters that carry their path, crate, commit or step. It is lexical only, with no embeddings or reranker, so it is a baseline, not a ceiling for retrieval. Offline it passes 3 of 5 scenarios; the table shows the smallest k that covers each. The Savant column is empty unless you run `--live`, and the planted queries and facts share an author, so this says little about real repositories.
+
+## Cargo.lock
+
+`Cargo.lock` is committed because this is a binary workspace and builds should be reproducible. The packer never reads a lock file as content and strips lock-file hunks from diffs.
 
 ## License
 

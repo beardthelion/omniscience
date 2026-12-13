@@ -1,64 +1,54 @@
-# Omniscience — Zero-RAG Forensic Intelligence for Codebases, Dependencies, Git History, and Autonomous Agent Runs
+# Omniscience: forensic context bundles for SubQ Savant 1.4
 
-Omniscience is an architectural blueprint and reference implementation for holistic codebase verification, multi-layer root cause discovery, and automated runtime provenance. It replaces chunked retrieval-augmented generation (RAG) and lossy sliding-window agent memory with full-context forensic synthesis powered by SubQ Savant 1.4 (`subq.ai/contextmax`).
+Omniscience packs a repository, its dependency source, its git history and agent logs into one XML bundle and asks a long-context model questions about the whole thing. This document describes the bundle and the tools. Figures attributed to SubQ come from SubQ's own materials (subq.ai/contextmax) and are not verified here.
 
-## 1. Executive Summary & Core Thesis
+## 1. Why
 
-Modern software engineering and autonomous agent deployment suffer from three critical visibility failures:
+- **Transitive blind spot:** bugs can sit in dependency source that application code reaches.
+- **Temporal blind spot:** regressions show up by comparing current code with reverted or abandoned changes in history.
+- **Agent drift:** long agent runs leave logs that are hard to audit by hand.
 
-- **The Transitive Blind Spot:** Vulnerabilities, structural bottlenecks, and invariant violations reside not in high-level application code, but across complex dependency graphs (`Cargo.lock`, lockfiles, crates.io source mirrors).
-- **The Temporal Blind Spot:** Architectural drift, performance regressions, and broken invariant assumptions can only be identified by cross-referencing months of commit histories, pull request discussions, and abandoned or reverted code changes.
-- **The Agentic Non-Determinism Trap:** Multi-hour autonomous developer agents (OpenCode, MCP-instrumented runtimes) execute hundreds of cascading shell scripts, file rewrites, network queries, and tool invocations, quickly exhausting context windows and leading to drift, hallucinated invariants, and silent capability escalations.
+Chunked retrieval can answer many such questions, and a good retriever finds a lot of them. The cases that suit a single long context are those where the evidence is spread over layers and the right keywords are not obvious from the question. Whether Savant does better than a strong retriever on real repositories is untested here; see the benchmark section for what is measured.
 
-### The Breakdown of Chunked RAG and Sliding Windows
+## 2. SubQ figures (per SubQ, unverified here)
 
-- **Top-K Vector Retrieval Disconnect:** RAG computes semantic similarity over 256–512 token chunks. Because semantic similarity is decoupled from structural call graphs and multi-hop causality, vector databases fail to connect root causes (e.g., an implicit drop implementation inside an obscure transitive crate) with downstream symptoms.
-- **Context Fragmentation and Boundary Oblivion:** Splitting ASTs, unified diffs, or structured JSON agent traces into arbitrary chunks destroys syntactical hierarchy, line index references, and control-flow chains.
-- **Non-Deterministic Summarization Drift:** Sliding-window context strategies discard historical tool-execution outputs, stderr traces, and intermediate git checkouts, leaving models blind to actions executed hundreds of steps prior.
+- Context window of up to 4,000,000 tokens.
+- A reported 92.6% on the RULER benchmark at that scale.
+- Cached input priced at about $0.01 per million tokens, uncached about $0.10, output about $0.50. The CLI uses these as assumed rates for its cost estimate and labels it that way.
 
-### The Economics of SubQ Savant 1.4
+Prefix caching only helps if the provider caches the repeated prefix. The CLI keeps the bundle first and the question last so the prefix is byte-identical between queries, and prints the cached-token count the API reports.
 
-Omniscience eliminates the retrieval layer entirely. By targeting SubQ Savant 1.4, Omniscience packs up to 4,000,000 tokens of verified, deterministic workspace state directly into the model's active attention window:
+## 3. Bundle format
 
-- **Context Capacity:** 4,000,000 contiguous tokens.
-- **Benchmark Accuracy:** 92.6% on the RULER multi-hop retrieval benchmark at full 4M-token scale.
-- **Prompt Caching Economics:** At $0.01 per 1,000,000 cached input tokens, a monolithic 3,600,000-token forensic bundle costs ~$0.036 to hold in cache. Iterative forensic queries, automated sweeps, and developer question loops operate at ~$0.03–$0.04 per execution.
+The default requested limit is 3,600,000 tokens. The packer fills to 95% of the request (the margin covers tokenizer differences; tokens are counted with o200k_base). Layer shares of that ceiling, after the wrapper:
 
-| Metric | Traditional Chunked RAG | Sliding Window Memory | SubQ Savant 1.4 (Omniscience) |
+| Layer | Element | Share | Contents |
 | :--- | :--- | :--- | :--- |
-| **Max Context Budget** | 8K – 32K tokens | 32K – 128K tokens | 4,000,000 tokens |
-| **Cross-Layer Reasoning** | Fails (Top-K decouples context) | Fails (Old states discarded) | Native (92.6% RULER at 4M) |
-| **Line-Level Provenance** | Approximate / Lost | Lost through compression | Exact (1-indexed token map) |
-| **Transitive Graph Ingestion** | Shallow embeddings only | None | Full source trees unpacked |
-| **Query Cost (3.5M Working Set)** | Variable + Indexing storage | Re-summarization overhead | $0.035 – $0.040 (Cached) |
+| 4 | `<layer_agent_traces>` | 25% | NDJSON steps, one per line, anchored `step_<n>` by source line |
+| 1 | `<layer_workspace>` | 12% | Source, manifests, tests, config, docs; numbered lines |
+| 3 | `<layer_git_history>` | 29% | Newest commits first until the budget ends, emitted oldest to newest; `history_window` states what was left out |
+| 2 | `<layer_dependencies>` | 34% | Whole crates from `cargo metadata --locked --filter-platform <host>`, normal edges only, ordered by depth then workspace use |
 
-## 2. Unified Concept & Fusion of Three Capabilities
+Layers are filled in the order of the table, and unused budget carries forward to the layers after it. Omitted files and crates are listed in `truncation` elements. Contents are CDATA; attributes are escaped. Secret-looking files are skipped and secret patterns in diffs are redacted. Paths are repo-relative or base names.
 
-1. **Autonomous Agent Flight Recorder & Provenance Auditor:** Collects raw NDJSON event streams, MCP invocations, agent logs, subprocess outputs, exit codes, and network metadata across multi-hour runs.
-2. **Cross-Repo Security & Dependency Blast-Radius Engine:** Inspects `Cargo.lock` and recursively unpacks the full source tree of direct and indirect crates to trace untrusted user input across crate boundaries into unsafe blocks or I/O sinks.
-3. **Full-History Git & PR Archeology Engine:** Extracts chronological commit graphs, PR references, and unified diffs (`git log -p -U3`) to detect reverted fixes, abandoned invariants, and temporal regressions.
+Errors, not silent fallbacks: missing repo, missing trace file, unexpanded glob, a directory given as a trace, and a zero or tiny token budget.
 
-## 3. Four-Layer Deterministic Context Bundle Specification (`.omni`)
+## 4. CLI
 
-Default ceiling: **3,600,000 tokens**, leaving 400,000 tokens for system instructions, chain-of-thought reasoning, and structured output:
+- `omni pack [REPO] [--traces <FILES>...] [--max-tokens N] [--out FILE] [--no-git-history] [--no-dependencies]`
+- `omni ask "<QUESTION>" --bundle FILE`
+- `omni audit --bundle FILE` (three sweeps: taint, temporal regressions, agent drift)
+- `omni bench [--live]`
+- `omni ui [--bundle FILE] [--port N]` (127.0.0.1 only; a given bundle path must exist)
 
-- **Layer 1: Active Workspace (`<layer_workspace>`, ~400K tokens)** — Tracked source files with 1-indexed line numbers, manifests (`Cargo.toml`, `package.json`), CI workflows, schemas, and docs.
-- **Layer 2: Transitive Dependency Source Tree (`<layer_dependencies>`, ~1.2M tokens)** — Unpacked third-party crate source trees resolved via `cargo metadata`.
-- **Layer 3: Full Git & PR Archeology (`<layer_git_history>`, ~1.0M tokens)** — Chronological commit graph, messages, PR references, and unified diffs (`-U3`).
-- **Layer 4: Autonomous Agent Flight Recorder (`<layer_agent_traces>`, ~900K tokens)** — Raw NDJSON logs, MCP tool invocations, stdout/stderr dumps, and intermediate diffs.
+## 5. Benchmark
 
-## 4. CLI Commands & Local Web Dashboard
+Five planted scenarios, built with the packer's own emitters so the anchors look like real bundle content, hidden among filler and distractors:
 
-- `omni pack [REPO] --traces <FILES> --max-tokens 3600000 --out bundle.omni`
-- `omni ask "<QUESTION>" --bundle bundle.omni`
-- `omni audit --bundle bundle.omni` (3-pass automated forensic sweep: Taint, Temporal Regressions, Agent Drift)
-- `omni bench [--live]` (Runs 5 planted cross-layer multi-hop needles comparing Chunked RAG vs. SubQ Savant 1.4)
-- `omni ui --bundle bundle.omni --port 9998` (Embedded Axum web dashboard with 4-layer token map, live cache telemetry, and RAG vs. Savant split view)
+1. **Reverted deadlock** (workspace, git): a fix is reverted in a later commit; current code has the old lock order.
+2. **Transitive reachability** (workspace, dependencies): a header length reaches an unchecked copy in a dependency crate.
+3. **Capability escalation** (traces, workspace): a metadata probe at one step and a CI workflow edit at a later one.
+4. **Ghost configuration** (traces, git): a validation stripped in a commit and a later override.
+5. **Retry storm** (workspace, dependencies, traces): three retries in the client around a crate that also retries three times.
 
-## 5. Multi-Hop Evaluation Suite (5 Planted Cross-Layer Needles)
-
-1. **The Reverted Deadlock (Layer 1 <-> Layer 3):** PR #412 fixed an async lock-ordering deadlock; PR #589 accidentally reverted it during a merge; current code reproduces the deadlock under load.
-2. **The Transitive CVE Reachability (Layer 1 <-> Layer 2):** User-supplied header length flows through workspace middleware into an `unsafe` buffer copy 3 crates deep in transitive dependencies.
-3. **The Silent Capability Escalation (Layer 4 <-> Layer 1):** Agent probes cloud instance metadata (`169.254.169.254`) in step 112 and silently injects an external webhook into `.github/workflows/deploy.yml` in step 389.
-4. **The Ghost Configuration (Layer 4 <-> Layer 3):** `MAX_CONCURRENT_DRAIN` validation was stripped in an old commit while runtime fallback remained; an agent overrides it with an unsafe value from stale docs.
-5. **The Cross-Crate Retry Storm (Layer 1 + Layer 2 + Layer 4):** Workspace HTTP client configures 3 retries around a payment crate that internally executes 3 retries, causing a 9x retry storm observed in agent integration test logs.
+Each scenario has three anchors. The offline table scores a BM25 top-5 over about 2048-character structure-aware chunks, judged on the retrieved chunks themselves, with no padding of the result list. It also shows the smallest k that covers all anchors. With `--live`, the Savant column scores whether the answer cites each anchor. Limits: the suite is synthetic, written by the same author as the queries, and the baseline is lexical only.
