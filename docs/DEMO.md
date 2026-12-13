@@ -33,6 +33,6 @@ A second question over the same bundle ("which dependency crate is referenced mo
 
 Worth knowing:
 
-- The 3.4M prefix was not cached on the second call, so a repeat question costs the same as the first. At 500k the repeat was fully cached. Where caching stops between those sizes has not been measured.
+- The 3.4M prefix was not cached on the second call, but a later question on the same bundle was 100% cached: 15.5 s to the first token and about $0.04 against $0.36 uncached. The cache at that size is real but not dependable immediately after a call. At 500k the repeat was fully cached.
 - The API allows 5,000,000 input tokens per minute. The client retries a 429 or 5xx up to three times, honouring `Retry-After`.
 - The bundle is a bounded selection. The model is told to say what was left out, and at 500k it did: asked about peer authentication, it named the truncated files and declined to guess.

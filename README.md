@@ -55,9 +55,10 @@ On 2026-12-13, on a 4-vCPU Linux box, packing `Twigpine/node` (a Rust workspace:
 | Pack at the default limit | 3,419,809 tokens, 49.5 s, 155 MiB peak RSS |
 | First question | 3,591,684 prompt tokens, 98.3 s to first token, 215.8 s total |
 | Second question, same bundle | 0 cached tokens, 168.9 s to first token |
+| Third question, same bundle, later | 3,591,680 of 3,591,685 cached (100%), 15.5 s to first token, 114.2 s total |
 | Second question, a 500k bundle | 496,468 prompt tokens, 100% cached, 3.4 s to first token |
 
-At the assumed rates that is about $0.36 per question at 3.59M tokens, uncached, and the repeat did not cache, so the cost does not drop at that size. The 500k repeat was fully cached, about $0.006. Where the cache stops between 500k and 3.4M is not measured.
+At the assumed rates that is about $0.36 per question at 3.59M tokens uncached. The first two questions came back with nothing cached, a later one was fully cached at about $0.04, so the cache at that size is real but not dependable right after a call. At 500k the repeat was fully cached, about $0.006.
 
 The 3.59M answers were checkable: asked what changed in one file over the last 30 commits, the model named the only commit that touched it (`f92c6564`) and the current line numbers of three functions, which `git log` and `grep` confirm. Asked at 500k about peer authentication, it answered what it could and named the files that had been truncated out of the bundle.
 
