@@ -44,6 +44,21 @@ cargo run --release --bin omni -- ui --bundle /tmp/bundle.omni
 
 Keep the output file outside the repo being packed.
 
+## Measured
+
+On 2026-12-13, on a 4-vCPU Linux box, packing `Twigpine/node` (a Rust workspace: 783 commits, 326 files, 626 dependency crates) and asking SubQ Savant 1.4 questions about the bundle:
+
+| | |
+| :--- | :--- |
+| Pack at the default limit | 3,419,809 tokens, 49.5 s, 155 MiB peak RSS |
+| First question | 3,591,684 prompt tokens, 98.3 s to first token, 215.8 s total |
+| Second question, same bundle | 0 cached tokens, 168.9 s to first token |
+| Second question, a 500k bundle | 496,468 prompt tokens, 100% cached, 3.4 s to first token |
+
+At the assumed rates that is about $0.36 per question at 3.59M tokens, uncached, and the repeat did not cache, so the cost does not drop at that size. The 500k repeat was fully cached, about $0.006. Where the cache stops between 500k and 3.4M is not measured.
+
+The 3.59M answers were checkable: asked what changed in one file over the last 30 commits, the model named the only commit that touched it (`f92c6564`) and the current line numbers of three functions, which `git log` and `grep` confirm. Asked at 500k about peer authentication, it answered what it could and named the files that had been truncated out of the bundle.
+
 ## Benchmark
 
 `omni bench` plants five facts across the four layers of a generated bundle, among filler and look-alike distractors, and checks which anchors (file:line, commit, crate@version, trace step) a retriever's top 5 chunks contain. The retriever is BM25 over structure-aware chunks of about 2048 characters that carry their path, crate, commit or step. It is lexical only, with no embeddings or reranker, so it is a baseline, not a ceiling for retrieval. Offline it passes 3 of 5 scenarios; the table shows the smallest k that covers each. The Savant column is empty unless you run `--live`, and the planted queries and facts share an author, so this says little about real repositories.
