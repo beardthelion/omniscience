@@ -46,6 +46,8 @@ Keep the output file outside the repo being packed.
 
 ## Measured
 
+`docs/DEMO.md` has the commands behind these numbers.
+
 On 2026-12-13, on a 4-vCPU Linux box, packing `Twigpine/node` (a Rust workspace: 783 commits, 326 files, 626 dependency crates) and asking SubQ Savant 1.4 questions about the bundle:
 
 | | |
