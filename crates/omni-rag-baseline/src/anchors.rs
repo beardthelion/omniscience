@@ -63,18 +63,81 @@ fn has_boundary_match(haystack: &str, needle: &str) -> bool {
     })
 }
 
+/// Widest `path:start-end` range accepted as citing a line inside it.
+const MAX_RANGE_LINES: usize = 20;
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_name_char(c: char) -> bool {
+    is_token_char(c) || c == '-'
+}
+
+fn leading_number(s: &str) -> Option<(usize, usize)> {
+    let len = s.bytes().take_while(u8::is_ascii_digit).count();
+    Some((s[..len].parse().ok()?, len))
+}
+
+/// True if the answer cites `path:line`, or a range `path:start-end` of at most
+/// `MAX_RANGE_LINES` lines that contains it.
+fn cites_line(answer: &str, path: &str, line: usize) -> bool {
+    let needle = format!("{path}:");
+    answer.match_indices(&needle).any(|(i, _)| {
+        let rest = &answer[i + needle.len()..];
+        let Some((start, n)) = leading_number(rest) else {
+            return false;
+        };
+        let rest = &rest[n..];
+        let range = rest
+            .strip_prefix('-')
+            .and_then(leading_number)
+            .filter(|&(_, m)| !rest[1 + m..].starts_with(is_token_char));
+        match range {
+            Some((end, _)) => start <= line && line <= end && end - start < MAX_RANGE_LINES,
+            None => start == line && !rest.starts_with(is_token_char),
+        }
+    })
+}
+
+/// True if the answer names the crate as `name@V`, `name vV`, `name VV`, or bare. A bare name
+/// is one not followed by a version, so `fastbuf@0.3.10` does not cite `fastbuf@0.3.1`.
+fn cites_crate(answer: &str, name: &str, version: &str) -> bool {
+    let exact = [
+        format!("{name}@{version}"),
+        format!("{name} v{version}"),
+        format!("{name} {version}"),
+    ];
+    if exact.iter().any(|n| has_boundary_match(answer, n)) {
+        return true;
+    }
+    answer.match_indices(name).any(|(i, _)| {
+        if answer[..i].ends_with(is_name_char) {
+            return false;
+        }
+        let after = &answer[i + name.len()..];
+        if after.starts_with(is_name_char)
+            || (after.starts_with('.') && after[1..].starts_with(is_token_char))
+        {
+            return false;
+        }
+        let versioned = after
+            .strip_prefix('@')
+            .or_else(|| after.strip_prefix(" v"))
+            .or_else(|| after.strip_prefix(' '))
+            .unwrap_or(after);
+        versioned == after || !versioned.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
 /// True if a free-text answer cites the anchor. Commits may be cited by any prefix of at least
-/// seven hex digits.
+/// seven hex digits. Lines may be cited as a range, and crates by bare name.
 pub fn found_in_answer(anchor: &Anchor, answer: &str) -> bool {
     let lower = answer.to_lowercase();
     match anchor {
-        Anchor::Line { path, line } => {
-            has_boundary_match(&lower, &format!("{}:{line}", path.to_lowercase()))
-        }
+        Anchor::Line { path, line } => cites_line(&lower, &path.to_lowercase(), *line),
         Anchor::Commit { sha } => lower.contains(&sha[..7.min(sha.len())].to_lowercase()),
-        Anchor::Crate { name, version } => {
-            has_boundary_match(&lower, &format!("{name}@{version}").to_lowercase())
-        }
+        Anchor::Crate { name, version } => cites_crate(&lower, &name.to_lowercase(), version),
         Anchor::Step { n } => has_boundary_match(&lower, &format!("step_{n}")),
         Anchor::Text(t) => lower.contains(&t.to_lowercase()),
     }
@@ -199,5 +262,100 @@ mod tests {
             },
             &all
         ));
+    }
+
+    fn line(path: &str, line: usize) -> Anchor {
+        Anchor::Line {
+            path: path.into(),
+            line,
+        }
+    }
+
+    fn krate(name: &str, version: &str) -> Anchor {
+        Anchor::Crate {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn line_ranges_containing_the_anchor_are_citations() {
+        let a = line("src/http/ingest.rs", 19);
+        assert!(found_in_answer(&a, "[`src/http/ingest.rs:18-19`]"));
+        assert!(found_in_answer(&a, "src/http/ingest.rs:19-25"));
+        assert!(
+            found_in_answer(&a, "src/http/ingest.rs:1-20"),
+            "20 lines wide"
+        );
+        assert!(found_in_answer(&a, "SRC/HTTP/INGEST.RS:18-19"));
+        let b = line("src/billing/client.rs", 31);
+        assert!(found_in_answer(&b, "[src/billing/client.rs:30-31]"));
+        assert!(found_in_answer(&b, "[src/billing/client.rs:30-32]"));
+    }
+
+    #[test]
+    fn line_ranges_do_not_match_wrong_path_outside_or_oversized() {
+        let a = line("src/http/ingest.rs", 19);
+        assert!(
+            !found_in_answer(&a, "src/http/other.rs:18-19"),
+            "wrong path"
+        );
+        assert!(!found_in_answer(&a, "ingest.rs:18-19"), "partial path");
+        assert!(
+            !found_in_answer(&a, "src/http/ingest.rs:15-18"),
+            "below range"
+        );
+        assert!(
+            !found_in_answer(&a, "src/http/ingest.rs:20-22"),
+            "above range"
+        );
+        assert!(
+            !found_in_answer(&a, "src/http/ingest.rs:1-21"),
+            "21 lines wide"
+        );
+        assert!(
+            !found_in_answer(&a, "src/http/ingest.rs:1-9999"),
+            "oversized"
+        );
+        assert!(!found_in_answer(&a, "src/http/ingest.rs:25-10"), "reversed");
+        assert!(!found_in_answer(&a, "src/http/ingest.rs:190"));
+        assert!(!found_in_answer(&a, "src/http/ingest.rs:18-19a"));
+    }
+
+    #[test]
+    fn crates_are_cited_bare_or_with_a_version() {
+        let a = krate("fastbuf", "0.3.1");
+        for ans in [
+            "an unchecked copy in the `fastbuf` crate.",
+            "fastbuf::FrameReader::from_raw_len",
+            "[`fastbuf/src/lib.rs:10`]",
+            "fastbuf v0.3.1",
+            "fastbuf 0.3.1",
+            "fastbuf@0.3.1",
+            "FastBuf",
+        ] {
+            assert!(found_in_answer(&a, ans), "{ans}");
+        }
+    }
+
+    #[test]
+    fn crate_names_do_not_match_other_crates_or_other_versions() {
+        let a = krate("fastbuf", "0.3.1");
+        for ans in [
+            "ringbuf exposes the same copy",
+            "fastbuf-core",
+            "myfastbuf",
+            "fastbuffer",
+            "fastbuf.rs",
+            "fastbuf@0.3.10",
+            "fastbuf v0.3.2",
+            "fastbuf 0.4.0",
+        ] {
+            assert!(!found_in_answer(&a, ans), "{ans}");
+        }
+        assert!(
+            found_in_answer(&a, "fastbuf@0.3.10 is old; the `fastbuf` crate now"),
+            "a bare mention elsewhere still counts"
+        );
     }
 }
