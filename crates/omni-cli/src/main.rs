@@ -6,7 +6,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use omni_packer::{ContextBundle, LayerStats, build_bundle, estimate_tokens};
+use omni_packer::{ContextBundle, LayerStats, build_bundle};
 use omni_rag_baseline::{
     ChunkedRagIndex, NeedleBenchmarkRow, evaluate_anchors, synthetic_needle_suite,
 };
@@ -183,18 +183,7 @@ async fn main() -> Result<()> {
                 Some(path) if path.exists() => load_bundle(&path)?,
                 _ => {
                     let (payload, _) = synthetic_needle_suite();
-                    let tok = estimate_tokens(&payload);
-                    ContextBundle {
-                        stats: LayerStats {
-                            workspace_tokens: tok / 2,
-                            dependency_tokens: tok / 6,
-                            git_history_tokens: tok / 6,
-                            agent_trace_tokens: tok / 6,
-                            total_tokens: tok,
-                            prefix_sha256: "synthetic-needle-demo-bundle".to_string(),
-                        },
-                        payload,
-                    }
+                    ContextBundle::from_payload(payload)
                 }
             };
 
