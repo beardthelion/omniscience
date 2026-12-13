@@ -83,6 +83,7 @@ struct Message<'a> {
 struct StreamChunk {
     choices: Option<Vec<ChoiceDelta>>,
     usage: Option<UsageStats>,
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +201,7 @@ pub async fn stream_forensic_query(
     let mut first_token_seen = false;
     let mut in_reasoning = false;
     let mut line_buf = String::new();
+    let mut saw_usage = false;
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk?;
@@ -221,12 +223,20 @@ pub async fn stream_forensic_query(
             };
 
             if let Some(usage) = parsed.usage {
+                saw_usage = true;
                 telemetry.prompt_tokens = usage.prompt_tokens.unwrap_or(0);
                 telemetry.completion_tokens = usage.completion_tokens.unwrap_or(0);
                 telemetry.cached_tokens = usage
                     .prompt_tokens_details
                     .and_then(|d| d.cached_tokens)
                     .unwrap_or(0);
+            }
+
+            if let Some(error) = parsed.error {
+                bail!(
+                    "SubQ stream error: {}",
+                    error.to_string().chars().take(500).collect::<String>()
+                );
             }
 
             if let Some(choices) = parsed.choices {
@@ -275,6 +285,19 @@ pub async fn stream_forensic_query(
 
     telemetry.total_duration_ms = start.elapsed().as_millis() as u64;
     telemetry.compute_cost();
+    // A stream that ends without content is a failure, not an empty answer: report it loudly.
+    if full_answer.trim().is_empty() {
+        bail!(
+            "SubQ returned no answer text (prompt tokens reported: {}, {} ms)",
+            telemetry.prompt_tokens,
+            telemetry.total_duration_ms
+        );
+    }
+    if !saw_usage {
+        eprintln!(
+            "warning: SubQ sent no usage block, so token counts and cost are zero, not measured"
+        );
+    }
     Ok((full_answer, telemetry))
 }
 
