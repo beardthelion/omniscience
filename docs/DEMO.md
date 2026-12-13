@@ -6,7 +6,7 @@ Environment: 2026-12-13, 4-vCPU Linux box, model `subq-savant-1.4`, `SUBQ_API_KE
 
 ```bash
 cargo build
-./target/debug/omni pack ~/projects/twigpine-node --out /tmp/b.omni
+./target/debug/omni pack /path/to/twigpine-node --out /tmp/b.omni
 
 ./target/debug/omni ask "Across the workspace and git history: what changed in \
 crates/twigpine-node/src/git/issues.rs over the last 30 commits, and was any of it \
