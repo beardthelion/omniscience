@@ -3,6 +3,7 @@ pub mod git;
 pub mod layer;
 pub mod redact;
 pub mod tokens;
+pub mod traces;
 pub mod workspace;
 pub mod xml;
 
