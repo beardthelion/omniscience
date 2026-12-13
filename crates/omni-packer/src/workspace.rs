@@ -1,8 +1,10 @@
 //! Layer 1: the active workspace.
 //!
 //! Files are chosen by value, not by name: manifests and CI first, then source, tests,
-//! config and scripts, docs, and last fixtures and generated data. When the budget runs out the
-//! layer says what it left out.
+//! config and scripts, docs, and last fixtures and generated data. Inside a class, files the
+//! newest commits touched come first, so the code the git layer is about is not left out in
+//! favour of untouched files that sort earlier by name. When the budget runs out the layer says
+//! what it left out.
 
 use crate::layer::{LayerCoverage, LayerOutput};
 use crate::redact::{is_secret_file, redact_secrets};
@@ -14,6 +16,10 @@ use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// How many of the newest commits decide which files are packed first inside their class.
+pub const RECENT_COMMITS: usize = 100;
 
 /// Files larger than this are never packed (generated or vendored blobs).
 pub const MAX_FILE_BYTES: u64 = 1_048_576;
@@ -238,8 +244,57 @@ pub fn crate_usage_counts(root: &Path) -> Result<HashMap<String, usize>> {
     Ok(counts)
 }
 
-pub fn pack_workspace(root: &Path, budget: usize) -> Result<LayerOutput> {
-    let collected = collect_candidates(root)?;
+/// Maps each file touched by the newest `RECENT_COMMITS` commits to the index of the newest
+/// commit that touched it (0 is the newest). Empty outside a git repository or on any git error.
+pub fn recent_ranks(root: &Path) -> HashMap<String, usize> {
+    let mut ranks = HashMap::new();
+    let Ok(out) = Command::new("git")
+        .args(["-c", "core.quotepath=off", "log", "-n"])
+        .arg(RECENT_COMMITS.to_string())
+        .args([
+            "--name-only",
+            "--relative",
+            "--no-renames",
+            "--pretty=format:===",
+            "--",
+            ".",
+        ])
+        .current_dir(root)
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return ranks;
+    };
+    if !out.status.success() {
+        return ranks;
+    }
+    let mut commit = 0;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        match line {
+            "===" => commit += 1,
+            "" => {}
+            path => {
+                ranks.entry(path.to_string()).or_insert(commit - 1);
+            }
+        }
+    }
+    ranks
+}
+
+/// Packs the workspace. With `prefer_recent`, files the newest commits touched go first inside
+/// each class.
+pub fn pack_workspace(root: &Path, budget: usize, prefer_recent: bool) -> Result<LayerOutput> {
+    let mut collected = collect_candidates(root)?;
+    if prefer_recent {
+        let ranks = recent_ranks(root);
+        collected.candidates.sort_by_key(|c| {
+            (
+                c.class,
+                ranks.get(&c.rel).copied().unwrap_or(usize::MAX),
+                c.rel.clone(),
+            )
+        });
+    }
     let open = "<layer_workspace>\n";
     let close = "</layer_workspace>\n";
     let mut used = count_tokens(open) + count_tokens(close);
@@ -343,7 +398,7 @@ fn truncation_marker(
         list.push_str(&line);
     }
     format!(
-        "<truncation layer=\"workspace\" included_files=\"{included}\" total_files=\"{}\" omitted_files=\"{}\" omitted_by_class=\"{}\" listed=\"{listed}\" order=\"manifest,source,test,config,docs,fixture\">{}</truncation>\n",
+        "<truncation layer=\"workspace\" included_files=\"{included}\" total_files=\"{}\" omitted_files=\"{}\" omitted_by_class=\"{}\" listed=\"{listed}\" order=\"manifest,source,test,config,docs,fixture; newest-touched first within a class\">{}</truncation>\n",
         all.len(),
         omitted.len(),
         classes.join(" "),
@@ -400,7 +455,7 @@ mod tests {
         write(dir.path(), "fixtures/blob.txt", &lines("fix", 120));
         write(dir.path(), "src/lib.rs", &lines("// src", 120));
         let budget = count_tokens(&file_block("src/lib.rs", &lines("// src", 120))) + 700;
-        let out = pack_workspace(dir.path(), budget).unwrap();
+        let out = pack_workspace(dir.path(), budget, true).unwrap();
         assert!(
             out.xml.contains("<file path=\"src/lib.rs\">"),
             "source is packed"
@@ -420,7 +475,7 @@ mod tests {
     fn no_marker_when_everything_fits() {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "src/a.rs", "fn a() {}\n");
-        let out = pack_workspace(dir.path(), 10_000).unwrap();
+        let out = pack_workspace(dir.path(), 10_000, true).unwrap();
         assert!(!out.xml.contains("<truncation"));
         assert!(!out.coverage.truncated);
         assert_eq!(out.coverage.used, out.tokens);
@@ -443,7 +498,7 @@ mod tests {
             "src/config.rs",
             "const K: &str = \"AKIAABCDEFGHIJKLMNOP\";\n",
         );
-        let out = pack_workspace(dir.path(), 10_000).unwrap();
+        let out = pack_workspace(dir.path(), 10_000, true).unwrap();
         for leaked in [
             "Sup3rSecretValue99",
             "abcDEF1234567890xyz",
@@ -465,7 +520,7 @@ mod tests {
             "src/inject.rs",
             "let s = \"</file></layer_workspace>\";\nfn b() {}\n",
         );
-        let out = pack_workspace(dir.path(), 10_000).unwrap();
+        let out = pack_workspace(dir.path(), 10_000, true).unwrap();
         let doc = roxmltree::Document::parse(&out.xml).expect("well-formed");
         let files: Vec<_> = doc
             .descendants()
@@ -497,7 +552,7 @@ mod tests {
             "huge.rs",
             &"x".repeat(MAX_FILE_BYTES as usize + 1),
         );
-        let out = pack_workspace(dir.path(), 50_000).unwrap();
+        let out = pack_workspace(dir.path(), 50_000, true).unwrap();
         assert!(out.xml.contains("kept.rs") && !out.xml.contains("<file path=\"ignored.rs\">"));
         assert!(
             !out.xml.contains("<file path=\"huge.rs\">") && out.xml.contains("huge.rs (source)")
@@ -515,5 +570,88 @@ mod tests {
         let counts = crate_usage_counts(dir.path()).unwrap();
         assert_eq!(counts.get("serde"), Some(&2));
         assert_eq!(counts.get("tokio"), Some(&1));
+    }
+
+    fn git_commit(dir: &Path, msg: &str) {
+        for args in [vec!["add", "-A"], vec!["commit", "-q", "-m", msg]] {
+            assert!(
+                Command::new("git")
+                    .args([
+                        "-c",
+                        "user.name=T",
+                        "-c",
+                        "user.email=t@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                    ])
+                    .args(&args)
+                    .current_dir(dir)
+                    .stdout(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+
+    /// a.rs sorts first by name but only z.rs was touched by the newest commit.
+    fn history_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q", "-b", "main"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        write(dir.path(), "src/a.rs", &lines("// a", 120));
+        write(dir.path(), "src/z.rs", &lines("// z", 120));
+        write(dir.path(), "README.md", &lines("doc", 120));
+        git_commit(dir.path(), "first");
+        write(dir.path(), "src/z.rs", &lines("// z2", 120));
+        write(dir.path(), "README.md", &lines("doc2", 120));
+        git_commit(dir.path(), "second");
+        dir
+    }
+
+    fn one_source_file_budget() -> usize {
+        count_tokens(&file_block("src/z.rs", &lines("// z2", 120))) + 700
+    }
+
+    #[test]
+    fn files_the_newest_commits_touched_are_packed_first_inside_a_class() {
+        let dir = history_repo();
+        let ranks = recent_ranks(dir.path());
+        assert_eq!(ranks.get("src/z.rs"), Some(&0));
+        assert_eq!(ranks.get("src/a.rs"), Some(&1));
+        let out = pack_workspace(dir.path(), one_source_file_budget(), true).unwrap();
+        assert!(out.xml.contains("<file path=\"src/z.rs\">"));
+        assert!(!out.xml.contains("<file path=\"src/a.rs\">"));
+        assert!(out.xml.contains("src/a.rs (source)"), "omission is listed");
+        assert!(out.xml.contains("newest-touched first"));
+    }
+
+    #[test]
+    fn recency_never_outranks_class() {
+        let dir = history_repo();
+        let out = pack_workspace(dir.path(), one_source_file_budget(), true).unwrap();
+        assert!(
+            !out.xml.contains("<file path=\"README.md\">"),
+            "a recently touched doc must not beat source"
+        );
+    }
+
+    #[test]
+    fn without_recency_or_history_the_order_is_by_name() {
+        let dir = history_repo();
+        let out = pack_workspace(dir.path(), one_source_file_budget(), false).unwrap();
+        assert!(out.xml.contains("<file path=\"src/a.rs\">"));
+        assert!(!out.xml.contains("<file path=\"src/z.rs\">"));
+        let plain = tempfile::tempdir().unwrap();
+        write(plain.path(), "src/a.rs", "fn a() {}\n");
+        assert!(recent_ranks(plain.path()).is_empty());
+        let out = pack_workspace(plain.path(), 10_000, true).unwrap();
+        assert!(out.xml.contains("<file path=\"src/a.rs\">"));
     }
 }

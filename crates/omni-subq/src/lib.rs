@@ -11,6 +11,7 @@ The user message holds one repository bundle: workspace source, dependency sourc
 git history and agent execution logs, followed by the question. \
 Cite anchors for every claim: `[path:line]` for workspace and dependency files (lines are numbered in the bundle), \
 `[commit:<sha>]`, or `[step_<n>]` for agent trace steps. \
+Lines inside a commit diff are not numbered and `@@` hunk positions are not file lines: for a file that is only in the git history, cite `[commit:<sha>]` and the path, never `path:line`. \
 The bundle is a bounded selection. Elements named truncation or history_window, and comments inside a layer, say what was left out. \
 If an answer may depend on omitted material, say so instead of guessing. \
 Secret-looking values were replaced with [REDACTED ...] markers. \
@@ -279,5 +280,6 @@ mod tests {
     fn the_system_prompt_names_truncation_and_makes_no_marketing_claims() {
         assert!(SYSTEM_PROMPT.contains("truncation") && SYSTEM_PROMPT.contains("history_window"));
         assert!(!SYSTEM_PROMPT.contains("zero-RAG"));
+        assert!(SYSTEM_PROMPT.contains("hunk positions are not file lines"));
     }
 }

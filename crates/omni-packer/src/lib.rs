@@ -182,7 +182,7 @@ pub fn build_bundle_with(
 
     let trc = traces::pack_agent_traces(trace_paths, budgets.agent_traces)?;
     let ws_budget = budgets.workspace + spare(budgets.agent_traces, &trc);
-    let ws = workspace::pack_workspace(repo_root, ws_budget)?;
+    let ws = workspace::pack_workspace(repo_root, ws_budget, opts.include_git_history)?;
     let git_budget = budgets.git_history + spare(ws_budget, &ws);
     let git = git::pack_git_history(repo_root, git_budget, opts.include_git_history)?;
     let dep_budget = budgets.dependencies + spare(git_budget, &git);
