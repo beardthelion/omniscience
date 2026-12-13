@@ -113,6 +113,14 @@ pub fn build_user_prompt(static_bundle: &str, question: &str) -> String {
     format!("{static_bundle}\n\n<forensic_query>\n{question}\n</forensic_query>")
 }
 
+/// Retry-After when the API sends a usable one, else a minute per attempt.
+fn retry_delay(retry_after: Option<&str>, attempt: u32) -> u64 {
+    retry_after
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(1, 300))
+        .unwrap_or(60 * u64::from(attempt))
+}
+
 pub async fn stream_forensic_query(
     cfg: &SubqConfig,
     static_bundle: &str,
@@ -147,13 +155,38 @@ pub async fn stream_forensic_query(
 
     let start = Instant::now();
     let url = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
-    let resp = client
-        .post(&url)
-        .bearer_auth(&cfg.api_key)
-        .json(&req_body)
-        .send()
-        .await
-        .context("Failed to connect to SubQ API")?;
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut attempt = 1;
+    let resp = loop {
+        let resp = client
+            .post(&url)
+            .bearer_auth(&cfg.api_key)
+            .json(&req_body)
+            .send()
+            .await
+            .context("Failed to connect to SubQ API")?;
+        let status = resp.status();
+        // A 429 here is the per-minute input-token limit, which a short pause will not clear.
+        if (status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error())
+            && attempt < MAX_ATTEMPTS
+        {
+            let delay = retry_delay(
+                resp.headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+                attempt,
+            );
+            let body = resp.text().await.unwrap_or_default();
+            eprintln!(
+                "warning: SubQ API error ({status}), retrying in {delay}s (attempt {attempt} of {MAX_ATTEMPTS}): {}",
+                body.chars().take(200).collect::<String>()
+            );
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            attempt += 1;
+            continue;
+        }
+        break resp;
+    };
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -247,6 +280,17 @@ pub async fn stream_forensic_query(
 
 #[cfg(test)]
 mod tests {
+    use super::retry_delay;
+
+    #[test]
+    fn retry_delay_honours_retry_after_within_bounds() {
+        assert_eq!(retry_delay(Some("7"), 1), 7);
+        assert_eq!(retry_delay(Some("0"), 1), 1);
+        assert_eq!(retry_delay(Some("9999"), 1), 300);
+        // An HTTP-date Retry-After is not a number of seconds: fall back to the backoff.
+        assert_eq!(retry_delay(Some("Wed, 21 Oct 2015 07:28:00 GMT"), 1), 60);
+        assert_eq!(retry_delay(None, 2), 120);
+    }
     use super::*;
 
     #[test]
