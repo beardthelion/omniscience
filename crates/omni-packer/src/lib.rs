@@ -46,7 +46,7 @@ pub struct ContextBundle {
 
 /// Fast, deterministic token estimator (~4 chars/token for code + diffs).
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 pub fn build_bundle(
@@ -175,7 +175,10 @@ fn pack_dependencies(root: &Path, budget: usize) -> Result<(String, usize)> {
             continue;
         }
 
-        let header = format!("<crate name=\"{}\" version=\"{}\">\n", pkg.name, pkg.version);
+        let header = format!(
+            "<crate name=\"{}\" version=\"{}\">\n",
+            pkg.name, pkg.version
+        );
         let header_tok = estimate_tokens(&header);
         if used + header_tok > budget {
             break;

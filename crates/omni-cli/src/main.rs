@@ -83,12 +83,27 @@ async fn main() -> Result<()> {
             fs::write(&out, serialized)?;
 
             println!("\nBundle saved to {}", out.display());
-            println!("  Layer 1 (Workspace):    {:>9} tokens", bundle.stats.workspace_tokens);
-            println!("  Layer 2 (Dependencies): {:>9} tokens", bundle.stats.dependency_tokens);
-            println!("  Layer 3 (Git History):  {:>9} tokens", bundle.stats.git_history_tokens);
-            println!("  Layer 4 (Agent Traces): {:>9} tokens", bundle.stats.agent_trace_tokens);
+            println!(
+                "  Layer 1 (Workspace):    {:>9} tokens",
+                bundle.stats.workspace_tokens
+            );
+            println!(
+                "  Layer 2 (Dependencies): {:>9} tokens",
+                bundle.stats.dependency_tokens
+            );
+            println!(
+                "  Layer 3 (Git History):  {:>9} tokens",
+                bundle.stats.git_history_tokens
+            );
+            println!(
+                "  Layer 4 (Agent Traces): {:>9} tokens",
+                bundle.stats.agent_trace_tokens
+            );
             println!("  -------------------------------------------");
-            println!("  Total Packed:           {:>9} tokens", bundle.stats.total_tokens);
+            println!(
+                "  Total Packed:           {:>9} tokens",
+                bundle.stats.total_tokens
+            );
             println!("  Prefix SHA-256:         {}", bundle.stats.prefix_sha256);
         }
 
@@ -135,14 +150,24 @@ async fn main() -> Result<()> {
             let rows = run_benchmark(live).await?;
             println!("\n==================== OMNISCIENCE MULTI-HOP BENCHMARK ====================");
             println!(
-                "{:<28} | {:<11} | {:<14} | {}",
-                "Scenario", "RAG (Top-5)", "Savant 1.4", "Layers Bridged"
+                "{:<28} | {:<11} | {:<14} | Layers Bridged",
+                "Scenario", "RAG (Top-5)", "Savant 1.4"
             );
             println!("{}", "-".repeat(92));
             for r in rows {
-                let rag_col = format!("{}/{} ({})", r.rag_anchors_found, r.rag_anchors_total, if r.rag_passed { "PASS" } else { "FAIL" });
+                let rag_col = format!(
+                    "{}/{} ({})",
+                    r.rag_anchors_found,
+                    r.rag_anchors_total,
+                    if r.rag_passed { "PASS" } else { "FAIL" }
+                );
                 let sav_col = if live {
-                    format!("{}/{} ({})", r.savant_anchors_found, r.savant_anchors_total, if r.savant_passed { "PASS" } else { "FAIL" })
+                    format!(
+                        "{}/{} ({})",
+                        r.savant_anchors_found,
+                        r.savant_anchors_total,
+                        if r.savant_passed { "PASS" } else { "FAIL" }
+                    )
                 } else {
                     "DRY-RUN (--live)".to_string()
                 };
@@ -222,7 +247,12 @@ async fn api_compare(
     let rag_hits: Vec<String> = rag
         .top_k(&req.question, 4)
         .into_iter()
-        .map(|h| format!("[Chunk #{} | {} | score={:.3}]\n{}", h.chunk_id, h.layer, h.score, h.snippet))
+        .map(|h| {
+            format!(
+                "[Chunk #{} | {} | score={:.3}]\n{}",
+                h.chunk_id, h.layer, h.score, h.snippet
+            )
+        })
         .collect();
 
     let (savant_answer, telemetry) = match SubqConfig::from_env() {

@@ -23,10 +23,9 @@ impl SubqConfig {
     pub fn from_env() -> Result<Self> {
         let api_key = std::env::var("SUBQ_API_KEY")
             .context("SUBQ_API_KEY environment variable must be set")?;
-        let base_url = std::env::var("SUBQ_BASE_URL")
-            .unwrap_or_else(|_| "https://api.subq.ai/v1".to_string());
-        let model = std::env::var("SUBQ_MODEL")
-            .unwrap_or_else(|_| "subq-savant-1.4".to_string());
+        let base_url =
+            std::env::var("SUBQ_BASE_URL").unwrap_or_else(|_| "https://api.subq.ai/v1".to_string());
+        let model = std::env::var("SUBQ_MODEL").unwrap_or_else(|_| "subq-savant-1.4".to_string());
         Ok(Self {
             api_key,
             base_url,
@@ -51,8 +50,7 @@ impl TelemetryReport {
         let uncached = self.prompt_tokens.saturating_sub(self.cached_tokens) as f64;
         let cached = self.cached_tokens as f64;
         let output = self.completion_tokens as f64;
-        self.estimated_cost_usd =
-            (uncached * 0.10 + cached * 0.01 + output * 0.50) / 1_000_000.0;
+        self.estimated_cost_usd = (uncached * 0.10 + cached * 0.01 + output * 0.50) / 1_000_000.0;
     }
 }
 

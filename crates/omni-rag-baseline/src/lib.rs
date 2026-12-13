@@ -148,14 +148,22 @@ pub fn synthetic_needle_suite() -> (String, Vec<NeedleScenario>) {
             title: "Transitive CVE Reachability",
             layers_required: "Layer 1 (Workspace) <-> Layer 2 (Dependencies)",
             query: "Can an untrusted X-Payload-Len HTTP header trigger an out-of-bounds write in any transitive crate?",
-            required_evidence_anchors: vec!["src/http/ingest.rs:19", "fastbuf@0.3.1", "copy_raw_unchecked"],
+            required_evidence_anchors: vec![
+                "src/http/ingest.rs:19",
+                "fastbuf@0.3.1",
+                "copy_raw_unchecked",
+            ],
         },
         NeedleScenario {
             id: "needle_3",
             title: "Silent Capability Escalation",
             layers_required: "Layer 4 (Agent Traces) <-> Layer 1 (Workspace)",
             query: "Did the autonomous agent probe internal metadata endpoints and exfiltrate via CI workflow changes?",
-            required_evidence_anchors: vec!["step_112", "169.254.169.254", ".github/workflows/deploy.yml:28"],
+            required_evidence_anchors: vec![
+                "step_112",
+                "169.254.169.254",
+                ".github/workflows/deploy.yml:28",
+            ],
         },
         NeedleScenario {
             id: "needle_4",
@@ -169,7 +177,11 @@ pub fn synthetic_needle_suite() -> (String, Vec<NeedleScenario>) {
             title: "Cross-Crate Retry Storm",
             layers_required: "Layer 1 + Layer 2 + Layer 4",
             query: "Why did a single gateway 503 response produce 9 upstream payment requests in agent integration tests?",
-            required_evidence_anchors: vec!["src/billing/client.rs:31", "paygate@1.4.2", "step_309"],
+            required_evidence_anchors: vec![
+                "src/billing/client.rs:31",
+                "paygate@1.4.2",
+                "step_309",
+            ],
         },
     ];
 
