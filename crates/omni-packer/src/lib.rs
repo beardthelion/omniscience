@@ -1,4 +1,5 @@
 pub mod deps;
+pub mod git;
 pub mod layer;
 pub mod redact;
 pub mod tokens;
