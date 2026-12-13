@@ -6,11 +6,15 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PROMPT: &str = "\
-You are Omniscience, a zero-RAG forensic software intelligence engine powered by SubQ Savant 1.4. \
-You hold the repository's active workspace, transitive dependency source trees, chronological git history, \
-and raw autonomous agent execution logs simultaneously in context. \
-Every claim MUST cite exact anchors: `[file:line]`, `[crate@version:file]`, `[commit:<sha>]`, or `[step_<n>]`. \
-Trace multi-hop causal chains across all four layers without guessing.";
+You are Omniscience, a forensic software analysis assistant. \
+The user message holds one repository bundle: workspace source, dependency source for the host-linked Cargo crates, \
+git history and agent execution logs, followed by the question. \
+Cite anchors for every claim: `[path:line]` for workspace and dependency files (lines are numbered in the bundle), \
+`[commit:<sha>]`, or `[step_<n>]` for agent trace steps. \
+The bundle is a bounded selection. Elements named truncation or history_window, and comments inside a layer, say what was left out. \
+If an answer may depend on omitted material, say so instead of guessing. \
+Secret-looking values were replaced with [REDACTED ...] markers. \
+Trace causal chains across layers without guessing.";
 
 #[derive(Debug, Clone)]
 pub struct SubqConfig {
@@ -45,7 +49,8 @@ pub struct TelemetryReport {
 }
 
 impl TelemetryReport {
-    /// SubQ Savant 1.4 pricing: $0.10/1M uncached input, $0.01/1M cached input, $0.50/1M output.
+    /// Estimate at assumed rates of $0.10/1M uncached input, $0.01/1M cached input and $0.50/1M output.
+    /// These rates are not verified against SubQ billing; check their current price list before relying on the figure.
     pub fn compute_cost(&mut self) {
         let uncached = self.prompt_tokens.saturating_sub(self.cached_tokens) as f64;
         let cached = self.cached_tokens as f64;
@@ -102,6 +107,11 @@ struct PromptTokenDetails {
     cached_tokens: Option<u64>,
 }
 
+/// The bundle first, the question last.
+pub fn build_user_prompt(static_bundle: &str, question: &str) -> String {
+    format!("{static_bundle}\n\n<forensic_query>\n{question}\n</forensic_query>")
+}
+
 pub async fn stream_forensic_query(
     cfg: &SubqConfig,
     static_bundle: &str,
@@ -112,8 +122,9 @@ pub async fn stream_forensic_query(
         .timeout(Duration::from_secs(600))
         .build()?;
 
-    // Keep the 3.5M-token bundle strictly at the start of the user prompt for 100% prefix cache hits.
-    let user_prompt = format!("{static_bundle}\n\n<forensic_query>\n{question}\n</forensic_query>");
+    // The bundle leads the user message and only the question varies, so repeated queries share a byte-identical
+    // prefix. Whether the provider caches that prefix, and how much, is reported in the usage telemetry.
+    let user_prompt = build_user_prompt(static_bundle, question);
 
     let req_body = ChatRequest {
         model: &cfg.model,
@@ -231,4 +242,42 @@ pub async fn stream_forensic_query(
     telemetry.total_duration_ms = start.elapsed().as_millis() as u64;
     telemetry.compute_cost();
     Ok((full_answer, telemetry))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_queries_share_the_bundle_as_a_byte_identical_prefix() {
+        let bundle = "<layer_workspace>x</layer_workspace>";
+        let (a, b) = (
+            build_user_prompt(bundle, "first?"),
+            build_user_prompt(bundle, "second?"),
+        );
+        assert!(a.starts_with(bundle) && b.starts_with(bundle));
+        assert!(a.ends_with("first?\n</forensic_query>"));
+    }
+
+    #[test]
+    fn cost_is_computed_from_the_assumed_rates() {
+        let mut t = TelemetryReport {
+            prompt_tokens: 2_000_000,
+            cached_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            ..Default::default()
+        };
+        t.compute_cost();
+        assert!(
+            (t.estimated_cost_usd - 0.61).abs() < 1e-9,
+            "{}",
+            t.estimated_cost_usd
+        );
+    }
+
+    #[test]
+    fn the_system_prompt_names_truncation_and_makes_no_marketing_claims() {
+        assert!(SYSTEM_PROMPT.contains("truncation") && SYSTEM_PROMPT.contains("history_window"));
+        assert!(!SYSTEM_PROMPT.contains("zero-RAG"));
+    }
 }
