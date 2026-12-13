@@ -1,3 +1,4 @@
+pub mod deps;
 pub mod layer;
 pub mod redact;
 pub mod tokens;
