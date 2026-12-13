@@ -5,4 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+omni-packer = { path = "../omni-packer" }
 serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+roxmltree.workspace = true

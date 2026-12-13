@@ -78,6 +78,26 @@ pub fn dep_file_block(path: &str, content: &str) -> String {
     )
 }
 
+/// Opening tag of a dependency crate. `truncated_files` is the number of its files left out.
+pub fn crate_open(
+    name: &str,
+    version: &str,
+    depth: usize,
+    refs: usize,
+    truncated_files: usize,
+) -> String {
+    let truncated = if truncated_files > 0 {
+        format!(" truncated_files=\"{truncated_files}\"")
+    } else {
+        String::new()
+    };
+    format!(
+        "<crate name=\"{}\" version=\"{}\" depth=\"{depth}\" workspace_refs=\"{refs}\"{truncated}>\n",
+        escape_attr(name),
+        escape_attr(version)
+    )
+}
+
 /// One commit: the `===COMMIT` header line followed by its diff.
 pub fn commit_block(sha: &str, text: &str) -> String {
     format!(

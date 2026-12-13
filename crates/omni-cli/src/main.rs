@@ -1,3 +1,5 @@
+mod bench;
+
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
@@ -7,9 +9,7 @@ use axum::{
 };
 use clap::{Parser, Subcommand};
 use omni_packer::{ContextBundle, LayerStats, build_bundle};
-use omni_rag_baseline::{
-    ChunkedRagIndex, NeedleBenchmarkRow, evaluate_anchors, synthetic_needle_suite,
-};
+use omni_rag_baseline::{ChunkedRagIndex, synthetic_suite};
 use omni_subq::{SubqConfig, TelemetryReport, stream_forensic_query};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -147,47 +147,24 @@ async fn main() -> Result<()> {
         }
 
         Commands::Bench { live } => {
-            let rows = run_benchmark(live).await?;
-            println!("\n==================== OMNISCIENCE MULTI-HOP BENCHMARK ====================");
-            println!(
-                "{:<28} | {:<11} | {:<14} | Layers Bridged",
-                "Scenario", "RAG (Top-5)", "Savant 1.4"
-            );
-            println!("{}", "-".repeat(92));
-            for r in rows {
-                let rag_col = format!(
-                    "{}/{} ({})",
-                    r.rag_anchors_found,
-                    r.rag_anchors_total,
-                    if r.rag_passed { "PASS" } else { "FAIL" }
-                );
-                let sav_col = if live {
-                    format!(
-                        "{}/{} ({})",
-                        r.savant_anchors_found,
-                        r.savant_anchors_total,
-                        if r.savant_passed { "PASS" } else { "FAIL" }
-                    )
-                } else {
-                    "DRY-RUN (--live)".to_string()
-                };
-                println!(
-                    "{:<28} | {:<11} | {:<14} | {}",
-                    r.title, rag_col, sav_col, r.layers_required
-                );
-            }
+            let report = bench::run_benchmark(live).await?;
+            println!("{}", bench::render_report(&report, live));
         }
 
         Commands::Ui { bundle, port } => {
             let loaded = match bundle {
                 Some(path) if path.exists() => load_bundle(&path)?,
                 _ => {
-                    let (payload, _) = synthetic_needle_suite();
+                    let payload = synthetic_suite().payload;
                     ContextBundle::from_payload(payload)
                 }
             };
 
-            let state = Arc::new(AppState { bundle: loaded });
+            let rag = ChunkedRagIndex::build(&loaded.payload, bench::CHUNK_CHARS);
+            let state = Arc::new(AppState {
+                bundle: loaded,
+                rag,
+            });
             let app = Router::new()
                 .route("/", get(ui_index))
                 .route("/api/stats", get(api_stats))
@@ -206,6 +183,7 @@ async fn main() -> Result<()> {
 
 struct AppState {
     bundle: ContextBundle,
+    rag: ChunkedRagIndex,
 }
 
 #[derive(Deserialize)]
@@ -232,14 +210,14 @@ async fn api_compare(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CompareRequest>,
 ) -> Json<CompareResponse> {
-    let rag = ChunkedRagIndex::build(&state.bundle.payload, 2048);
-    let rag_hits: Vec<String> = rag
+    let rag_hits: Vec<String> = state
+        .rag
         .top_k(&req.question, 4)
         .into_iter()
         .map(|h| {
             format!(
                 "[Chunk #{} | {} | score={:.3}]\n{}",
-                h.chunk_id, h.layer, h.score, h.snippet
+                h.chunk_id, h.layer, h.score, h.text
             )
         })
         .collect();
@@ -259,50 +237,6 @@ async fn api_compare(
         savant_answer,
         telemetry,
     })
-}
-
-async fn run_benchmark(live: bool) -> Result<Vec<NeedleBenchmarkRow>> {
-    let (bundle, scenarios) = synthetic_needle_suite();
-    let rag = ChunkedRagIndex::build(&bundle, 2048);
-    let cfg = if live {
-        Some(SubqConfig::from_env()?)
-    } else {
-        None
-    };
-
-    let mut rows = Vec::new();
-    for s in scenarios {
-        let top_chunks = rag.top_k(s.query, 5);
-        let combined_rag = top_chunks
-            .iter()
-            .map(|c| c.snippet.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let rag_found = evaluate_anchors(&combined_rag, &s.required_evidence_anchors);
-
-        let (savant_found, savant_summary) = if let Some(ref c) = cfg {
-            let (ans, _) = stream_forensic_query(c, &bundle, s.query, false).await?;
-            let found = evaluate_anchors(&ans, &s.required_evidence_anchors);
-            (found, ans)
-        } else {
-            (0, "Skipped (pass --live with SUBQ_API_KEY)".to_string())
-        };
-
-        let total = s.required_evidence_anchors.len();
-        rows.push(NeedleBenchmarkRow {
-            id: s.id.to_string(),
-            title: s.title.to_string(),
-            layers_required: s.layers_required.to_string(),
-            rag_anchors_found: rag_found,
-            rag_anchors_total: total,
-            rag_passed: rag_found == total,
-            savant_anchors_found: savant_found,
-            savant_anchors_total: total,
-            savant_passed: savant_found == total,
-            savant_summary,
-        });
-    }
-    Ok(rows)
 }
 
 fn load_bundle(path: &PathBuf) -> Result<ContextBundle> {
@@ -361,7 +295,7 @@ const DASHBOARD_HTML: &str = r#"<!doctype html>
   </div>
   <div class="split">
     <div class="card">
-      <span class="badge rag">BASELINE: 512-Token Chunked Top-K RAG</span>
+      <span class="badge rag">BASELINE: BM25 over structure-aware chunks (lexical)</span>
       <pre id="ragOut">Click "Run Split-Screen Forensic Query" to compare...</pre>
     </div>
     <div class="card">

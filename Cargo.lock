@@ -887,7 +887,10 @@ dependencies = [
 name = "omni-rag-baseline"
 version = "0.1.0"
 dependencies = [
+ "omni-packer",
+ "roxmltree",
  "serde",
+ "sha2",
 ]
 
 [[package]]

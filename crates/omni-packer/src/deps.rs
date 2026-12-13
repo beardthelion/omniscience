@@ -10,7 +10,7 @@ use crate::layer::{LayerCoverage, LayerOutput};
 use crate::redact::redact_secrets;
 use crate::tokens::{MAX_BYTES_PER_TOKEN, count_tokens};
 use crate::workspace::MAX_FILE_BYTES;
-use crate::xml::{cdata, dep_file_block, escape_attr};
+use crate::xml::{cdata, crate_open, dep_file_block};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::cmp::Reverse;
@@ -262,18 +262,7 @@ pub fn pack_crates_with(crates: &[DepCrate], budget: usize, per_crate_cap: usize
             omitted.push(c);
             continue;
         }
-        let truncated = if left_out > 0 {
-            format!(" truncated_files=\"{left_out}\"")
-        } else {
-            String::new()
-        };
-        let header = format!(
-            "<crate name=\"{}\" version=\"{}\" depth=\"{}\" workspace_refs=\"{}\"{truncated}>\n",
-            escape_attr(&c.name),
-            escape_attr(&c.version),
-            c.depth,
-            c.refs
-        );
+        let header = crate_open(&c.name, &c.version, c.depth, c.refs, left_out);
         let footer = "</crate>\n";
         let total = count_tokens(&header) + tokens + count_tokens(footer);
         if used + total > limit {
