@@ -6,6 +6,10 @@ A Rust tool that packs a repository, its host-linked Cargo dependencies, its git
 
 [`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
+`omni ui` opens the dashboard below on 127.0.0.1 (`ui.mp4` shows it in motion).
+
+![Omniscience dashboard: layer composition with coverage bars, question, and the baseline beside Savant](docs/media/ui.png)
+
 Status: the packer, the offline benchmark and the CLI are tested. The SubQ calls are not exercised by any test here; they need your own `SUBQ_API_KEY`. Context size, retrieval accuracy and price figures about SubQ below are SubQ's published claims, not something this repo measures.
 
 ## What it does
