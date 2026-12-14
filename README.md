@@ -2,7 +2,9 @@
 
 A Rust tool that packs a repository, its host-linked Cargo dependencies, its git history and agent run logs into one XML context bundle (`.omni`), then sends that bundle in a single request to SubQ Savant 1.4 (`subq-savant-1.4`) for cross-layer forensic questions. Built for SubQ ContextMax.
 
-Demo: [`docs/media/demo.mp4`](docs/media/demo.mp4) (terminal recording of `omni pack` and a live `omni ask`).
+![Terminal demo: omni pack, then a live question over the bundle](docs/media/demo.gif)
+
+[`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
 Status: the packer, the offline benchmark and the CLI are tested. The SubQ calls are not exercised by any test here; they need your own `SUBQ_API_KEY`. Context size, retrieval accuracy and price figures about SubQ below are SubQ's published claims, not something this repo measures.
 
