@@ -35,6 +35,9 @@ export SUBQ_API_KEY="your_subq_key"
 # 1. Pack. Put the repo before --traces; the shell expands the glob.
 cargo run --release --bin omni -- pack /path/to/repo --traces ./logs/*.ndjson --out /tmp/bundle.omni
 #    --no-git-history and --no-dependencies leave a layer out. --max-tokens defaults to 3600000.
+#    A URL works in place of the path: pack https://github.com/owner/repo
+#    (https, git@, ssh and file URLs; a full clone, since history is a layer).
+#    --keep-clone DIR keeps the checkout instead of deleting it after the pack.
 
 # 2. Ask a cross-layer question about the bundle
 cargo run --release --bin omni -- ask "Did any agent step touch code paths tied to previously reverted commits?" --bundle /tmp/bundle.omni
@@ -48,9 +51,14 @@ cargo run --release --bin omni -- bench
 
 # 5. Local dashboard (http://127.0.0.1:9998)
 cargo run --release --bin omni -- ui --bundle /tmp/bundle.omni
+#    It also packs: paste a repo URL or path in the dashboard and press "Pack repo".
+#    With --bundle the result is written back there; without it, the dashboard serves
+#    the synthetic demo until you pack something.
 ```
 
 Keep the output file outside the repo being packed.
+
+For a private repository, set `GITHUB_TOKEN` (or `OMNI_GIT_TOKEN`). It is handed to git through an askpass-style credential helper, so it never lands in the clone's `.git/config` and never ends up in the bundle.
 
 ## Measured
 

@@ -64,6 +64,8 @@
   .bar i { position: absolute; inset: 0 auto 0 0; background: var(--acid); opacity: 0.75; }
 
   .ask { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 18px 0; }
+  .note { color: var(--faint); font-size: 10.5px; letter-spacing: 0.04em; margin: -10px 0 16px; }
+  .note .ok { color: var(--acid); }
   input[type="text"] {
     background: var(--panel); border: 1px solid var(--line-2); color: var(--bone);
     padding: 12px 13px; font-family: var(--mono); font-size: 13px; border-radius: 0; width: 100%;
@@ -129,6 +131,12 @@
   </section>
 
   <section class="ask">
+    <input id="repo" type="text" placeholder="https://github.com/owner/repo, git@github.com:owner/repo, or a path on this machine" />
+    <button id="packBtn" onclick="packRepo()">Pack repo</button>
+  </section>
+  <div class="note" id="packNote">Clones the repository and packs workspace, dependencies, history and traces. It replaces what this dashboard serves.</div>
+
+  <section class="ask">
     <input id="q" type="text" value="Why does queue_dispatcher deadlock under burst load, and which commit or PR reintroduced it?" />
     <button id="go" onclick="runCompare()">Run query</button>
   </section>
@@ -179,8 +187,7 @@
         layer('Dependencies', s.dependency_tokens, c.dependencies) +
         layer('Git history', s.git_history_tokens, c.git_history) +
         layer('Agent traces', s.agent_trace_tokens, c.agent_traces);
-      const total = (s.workspace_tokens || 0) + (s.dependency_tokens || 0) + (s.git_history_tokens || 0) + (s.agent_trace_tokens || 0);
-      $('railNote').textContent = fmt(total) + ' tok packed';
+      $('railNote').textContent = fmt(s.total_tokens || 0) + ' tok packed';
     } catch (e) {
       $('railNote').innerHTML = `<span class="err">stats unavailable</span>`;
     }
@@ -221,6 +228,30 @@
       $('status').innerHTML = `<span class="err">Query failed</span>`;
     } finally {
       clearInterval(tick);
+      btn.disabled = false;
+    }
+  }
+
+  async function packRepo() {
+    const url = $('repo').value.trim();
+    if (!url) return;
+    const btn = $('packBtn');
+    btn.disabled = true;
+    $('packNote').textContent = `Cloning and packing ${url}. A large repo can take minutes.`;
+    const started = Date.now();
+    try {
+      const resp = await fetch('/api/pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const res = await resp.json();
+      if (!resp.ok) throw new Error(res.error || res.detail || `HTTP ${resp.status}`);
+      $('packNote').innerHTML = `<span class="ok">Packed ${fmt(res.total_tokens)} tokens in ${Math.round((Date.now() - started) / 1000)}s.</span>`;
+      await loadStats();
+    } catch (e) {
+      $('packNote').innerHTML = `<span class="err">Pack failed: ${e.message}</span>`;
+    } finally {
       btn.disabled = false;
     }
   }

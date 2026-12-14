@@ -17,7 +17,6 @@ omni-rag-baseline = { path = "../omni-rag-baseline" }
 omni-subq = { path = "../omni-subq" }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+tokio.workspace = true
+walkdir.workspace = true

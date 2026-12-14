@@ -1,9 +1,11 @@
 mod bench;
+mod source;
 
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::State,
+    http::StatusCode,
     response::Html,
     routing::{get, post},
 };
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Parser)]
 #[command(
@@ -31,9 +33,13 @@ struct Cli {
 enum Commands {
     /// Pack workspace, host-linked Cargo dependencies, git history and agent logs into a .omni bundle
     Pack {
-        /// Repository to pack. Put it before --traces: everything after --traces is read as a trace file.
+        /// Repository to pack: a path, or a URL to clone first (https://, git@, ssh://, file://).
+        /// Put it before --traces: everything after --traces is read as a trace file.
         #[arg(default_value = ".")]
         repo: PathBuf,
+        /// Keep the clone at this directory instead of deleting it after the pack.
+        #[arg(long, value_name = "DIR")]
+        keep_clone: Option<PathBuf>,
         /// NDJSON agent trace files; the shell expands globs, e.g. --traces logs/*.ndjson
         #[arg(short, long, num_args = 1..)]
         traces: Vec<PathBuf>,
@@ -160,20 +166,24 @@ async fn main() -> Result<()> {
     match cli.command {
         Commands::Pack {
             repo,
+            keep_clone,
             traces,
             max_tokens,
             out,
             no_git_history,
             no_dependencies,
         } => {
-            println!("Packing 4-layer context bundle from {}...", repo.display());
+            let requested = repo.display().to_string();
+            let resolved = source::resolve(&requested, keep_clone.as_deref())?;
+            let repo = resolved.path();
+            println!("Packing 4-layer context bundle from {}...", requested);
             let opts = PackOptions {
                 max_tokens,
                 include_git_history: !no_git_history,
                 include_dependencies: !no_dependencies,
             };
-            let bundle = build_bundle_with(&repo, &traces, &opts)?;
-            if out_inside_repo(&repo, &out) {
+            let bundle = build_bundle_with(repo, &traces, &opts)?;
+            if out_inside_repo(repo, &out) {
                 eprintln!(
                     "warning: --out {} is inside the repo being packed; keep bundles out of the repo",
                     out.display()
@@ -230,12 +240,16 @@ async fn main() -> Result<()> {
             let loaded = load_ui_bundle(bundle.as_deref())?;
             let rag = ChunkedRagIndex::build(&loaded.payload, bench::CHUNK_CHARS);
             let state = Arc::new(AppState {
-                bundle: loaded,
-                rag,
+                served: RwLock::new(Served {
+                    bundle: loaded,
+                    rag,
+                }),
+                bundle_path: bundle,
             });
             let app = Router::new()
                 .route("/", get(ui_index))
                 .route("/api/stats", get(api_stats))
+                .route("/api/pack", post(api_pack))
                 .route("/api/compare", post(api_compare))
                 .with_state(state);
 
@@ -251,14 +265,31 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-struct AppState {
+struct Served {
     bundle: ContextBundle,
     rag: ChunkedRagIndex,
+}
+
+struct AppState {
+    served: RwLock<Served>,
+    /// Where the served bundle is written when a UI pack succeeds. None for the demo.
+    bundle_path: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
 struct CompareRequest {
     question: String,
+}
+
+#[derive(Deserialize)]
+struct PackRequest {
+    url: String,
+}
+
+#[derive(Serialize)]
+struct PackResponse {
+    total_tokens: usize,
+    prefix_sha256: String,
 }
 
 #[derive(Serialize)]
@@ -273,27 +304,107 @@ async fn ui_index() -> Html<&'static str> {
 }
 
 async fn api_stats(State(state): State<Arc<AppState>>) -> Json<LayerStats> {
-    Json(state.bundle.stats.clone())
+    let stats = state.served.read().unwrap().bundle.stats.clone();
+    Json(stats)
+}
+
+/// Clone a repository URL, pack it, and serve the result. This is the dashboard's answer to
+/// "the CLI is too many steps": one field, one button.
+async fn api_pack(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PackRequest>,
+) -> Result<Json<PackResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let url = req.url.trim().to_string();
+    if url.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "a repository path or URL is required"})),
+        ));
+    }
+    if !source::looks_like_url(&url) && !Path::new(&url).exists() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("{url} is neither an existing path nor a repository URL"),
+            })),
+        ));
+    }
+
+    let packed =
+        tokio::task::spawn_blocking(move || -> Result<(ContextBundle, ChunkedRagIndex)> {
+            let resolved = source::resolve(&url, None)?;
+            let opts = PackOptions {
+                max_tokens: 3_600_000,
+                include_git_history: true,
+                include_dependencies: true,
+            };
+            let bundle = build_bundle_with(resolved.path(), &[], &opts)?;
+            let rag = ChunkedRagIndex::build(&bundle.payload, bench::CHUNK_CHARS);
+            Ok((bundle, rag))
+        })
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("the pack task failed: {e}")})),
+            )
+        })?
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": format!("{e:#}")})),
+            )
+        })?;
+
+    let (bundle, rag) = packed;
+    if let Some(path) = &state.bundle_path {
+        let text = serde_json::to_string(&bundle).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("could not serialize the bundle: {e}")})),
+            )
+        })?;
+        if let Err(e) = fs::write(path, text) {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    serde_json::json!({"error": format!("could not write {}: {e}", path.display())}),
+                ),
+            ));
+        }
+    }
+
+    let response = PackResponse {
+        total_tokens: bundle.stats.total_tokens,
+        prefix_sha256: bundle.stats.prefix_sha256.clone(),
+    };
+    *state.served.write().unwrap() = Served { bundle, rag };
+    Ok(Json(response))
 }
 
 async fn api_compare(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CompareRequest>,
 ) -> Json<CompareResponse> {
-    let rag_hits: Vec<String> = state
-        .rag
-        .top_k(&req.question, 4)
-        .into_iter()
-        .map(|h| {
-            format!(
-                "[Chunk #{} | {} | score={:.3}]\n{}",
-                h.chunk_id, h.layer, h.score, h.text
-            )
-        })
-        .collect();
+    // Read what the answer needs, then drop the lock: it must not be held across the await.
+    let (rag_hits, payload) = {
+        let served = state.served.read().unwrap();
+        let hits: Vec<String> = served
+            .rag
+            .top_k(&req.question, 4)
+            .into_iter()
+            .map(|h| {
+                format!(
+                    "[Chunk #{} | {} | score={:.3}]\n{}",
+                    h.chunk_id, h.layer, h.score, h.text
+                )
+            })
+            .collect();
+        (hits, served.bundle.payload.clone())
+    };
 
     let (savant_answer, telemetry) = match SubqConfig::from_env() {
-        Ok(cfg) => stream_forensic_query(&cfg, &state.bundle.payload, &req.question, false)
+        Ok(cfg) => stream_forensic_query(&cfg, &payload, &req.question, false)
             .await
             .unwrap_or_else(|e| (format!("SubQ API call failed: {e}"), TelemetryReport::default())),
         Err(_) => (
