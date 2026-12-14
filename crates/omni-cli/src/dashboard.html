@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Omniscience · forensic console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --void: #0a0b0c;
+    --panel: #101214;
+    --panel-2: #14171a;
+    --line: #23272b;
+    --line-2: #2f343a;
+    --bone: #ddd8cc;
+    --dim: #8b8f86;
+    --faint: #5d625c;
+    --acid: #d6f24b;
+    --rust: #c0563a;
+    --sans: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--void); color: var(--bone);
+    font-family: var(--mono); font-size: 13px; line-height: 1.55;
+    padding: 26px clamp(14px, 3vw, 44px) 40px;
+    background-image: linear-gradient(var(--line) 1px, transparent 1px),
+                      linear-gradient(90deg, var(--line) 1px, transparent 1px);
+    background-size: 64px 64px;
+    background-position: -1px -1px;
+    background-blend-mode: normal;
+  }
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% -10%, rgba(214, 242, 75, 0.06), transparent 55%),
+                linear-gradient(rgba(10, 11, 12, 0.82), rgba(10, 11, 12, 0.95));
+  }
+  .wrap { position: relative; max-width: 1280px; margin: 0 auto; }
+
+  header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px;
+               padding-bottom: 12px; border-bottom: 1px solid var(--line-2); }
+  h1 { font-family: var(--sans); font-weight: 600; font-size: clamp(26px, 4.4vw, 40px);
+       letter-spacing: -0.02em; margin: 0; line-height: 1; }
+  h1 span { color: var(--acid); }
+  .top .meta { text-align: right; font-size: 10.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+  .top .meta b { color: var(--bone); font-weight: 500; }
+  .deck { color: var(--dim); font-family: var(--sans); font-size: 15px; margin: 12px 0 22px; max-width: 82ch; }
+
+  .rail { border: 1px solid var(--line-2); background: var(--panel); }
+  .rail-head { display: flex; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--line);
+               font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--faint); }
+  .layers { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .layer { padding: 12px; border-left: 1px solid var(--line); min-width: 0; }
+  .layer:first-child { border-left: 0; }
+  .layer .k { font-size: 9.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .layer .v { font-family: var(--sans); font-size: 22px; font-weight: 500; letter-spacing: -0.01em; margin-top: 2px; }
+  .layer .v small { font-family: var(--mono); font-size: 10px; color: var(--faint); letter-spacing: 0.06em; margin-left: 3px; }
+  .layer .cov { font-size: 10px; color: var(--dim); margin-top: 2px; }
+  .bar { height: 2px; background: var(--line-2); margin-top: 8px; position: relative; }
+  .bar i { position: absolute; inset: 0 auto 0 0; background: var(--acid); opacity: 0.75; }
+
+  .ask { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 18px 0; }
+  input[type="text"] {
+    background: var(--panel); border: 1px solid var(--line-2); color: var(--bone);
+    padding: 12px 13px; font-family: var(--mono); font-size: 13px; border-radius: 0; width: 100%;
+  }
+  input[type="text"]:focus { outline: none; border-color: var(--acid); }
+  button {
+    background: var(--acid); color: #0a0b0c; border: 1px solid var(--acid);
+    padding: 0 20px; font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+    letter-spacing: 0.14em; text-transform: uppercase; cursor: pointer; border-radius: 0;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  button:hover:not(:disabled) { background: transparent; color: var(--acid); }
+  button:disabled { opacity: 0.4; cursor: progress; }
+
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); border: 1px solid var(--line-2); background: var(--panel); }
+  .pane { min-width: 0; display: flex; flex-direction: column; }
+  .pane + .pane { border-left: 1px solid var(--line-2); }
+  .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+               padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 10px;
+               letter-spacing: 0.14em; text-transform: uppercase; }
+  .pane-head .what { color: var(--faint); letter-spacing: 0.06em; text-transform: none; font-size: 10.5px; }
+  .pane.rag .name { color: var(--dim); }
+  .pane.sav { background: var(--panel-2); }
+  .pane.sav .name { color: var(--acid); }
+  pre { margin: 0; padding: 13px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono);
+        font-size: 11.8px; line-height: 1.6; height: 48vh; min-height: 280px; overflow-y: auto; color: #cfcbc0; }
+  .telem { display: flex; flex-wrap: wrap; gap: 3px 16px; padding: 7px 12px; border-top: 1px solid var(--line);
+           font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); }
+  .telem b { color: var(--bone); font-weight: 500; }
+  .telem .cost b { color: var(--acid); }
+  .telem:empty { display: none; }
+
+  .mark { display: inline-block; width: 7px; height: 7px; background: var(--acid); margin-right: 7px; vertical-align: 1px; }
+  .running .mark { animation: blink 1s steps(2, start) infinite; }
+  @keyframes blink { to { visibility: hidden; } }
+
+  footer { display: flex; justify-content: space-between; gap: 16px; margin-top: 16px;
+           font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint); }
+  .err { color: var(--rust); }
+  @media (max-width: 900px) {
+    .layers { grid-template-columns: repeat(2, 1fr); }
+    .layer:nth-child(3) { border-left: 0; }
+    .layer:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .split { grid-template-columns: 1fr; }
+    .pane + .pane { border-left: 0; border-top: 1px solid var(--line-2); }
+    .ask { grid-template-columns: 1fr; }
+    button { padding: 12px 18px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>OMNI<span>SCIENCE</span></h1>
+    <div class="meta">Model <b>SubQ Savant 1.4</b><br />one bundle · one request</div>
+  </header>
+
+  <p class="deck">Forensic questions over a whole repository: workspace, host-linked dependency source, git history and agent traces in a single context.</p>
+
+  <section class="rail">
+    <div class="rail-head"><span>Bundle composition</span><span id="railNote">loading</span></div>
+    <div class="layers" id="stats"></div>
+  </section>
+
+  <section class="ask">
+    <input id="q" type="text" value="Why does queue_dispatcher deadlock under burst load, and which commit or PR reintroduced it?" />
+    <button id="go" onclick="runCompare()">Run query</button>
+  </section>
+
+  <section class="split">
+    <div class="pane rag">
+      <div class="pane-head"><span class="name">Baseline</span><span class="what">BM25 over structure-aware chunks</span></div>
+      <pre id="ragOut">Run the query to see what lexical retrieval alone returns.</pre>
+    </div>
+    <div class="pane sav">
+      <div class="pane-head"><span class="name"><span class="mark"></span>Savant</span><span class="what">whole bundle in context</span></div>
+      <pre id="savOut">Ready.</pre>
+      <div class="telem" id="telem"></div>
+    </div>
+  </section>
+
+  <footer>
+    <span id="status">Local only · 127.0.0.1</span>
+    <span>Omniscience · SubQ ContextMax</span>
+  </footer>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => (n ?? 0).toLocaleString();
+
+  function cov(c) {
+    if (!c || !c.total) return '';
+    return fmt(c.included) + '/' + fmt(c.total) + ' ' + c.unit + (c.truncated ? ' · truncated' : '');
+  }
+
+  function layer(label, tokens, c) {
+    const pct = c && c.total ? Math.min(100, 100 * c.included / c.total) : 0;
+    return `<div class="layer">
+      <div class="k">${label}</div>
+      <div class="v">${fmt(tokens)}<small>tok</small></div>
+      <div class="cov">${cov(c) || '&nbsp;'}</div>
+      <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+    </div>`;
+  }
+
+  async function loadStats() {
+    try {
+      const s = await (await fetch('/api/stats')).json();
+      const c = s.coverage || {};
+      $('stats').innerHTML =
+        layer('Workspace', s.workspace_tokens, c.workspace) +
+        layer('Dependencies', s.dependency_tokens, c.dependencies) +
+        layer('Git history', s.git_history_tokens, c.git_history) +
+        layer('Agent traces', s.agent_trace_tokens, c.agent_traces);
+      const total = (s.workspace_tokens || 0) + (s.dependency_tokens || 0) + (s.git_history_tokens || 0) + (s.agent_trace_tokens || 0);
+      $('railNote').textContent = fmt(total) + ' tok packed';
+    } catch (e) {
+      $('railNote').innerHTML = `<span class="err">stats unavailable</span>`;
+    }
+  }
+
+  async function runCompare() {
+    const btn = $('go');
+    btn.disabled = true;
+    $('telem').textContent = '';
+    $('ragOut').textContent = 'Retrieving top-k chunks…';
+    $('savOut').textContent = 'Streaming from SubQ Savant 1.4…';
+    $('status').textContent = 'Working · one request';
+    const started = Date.now();
+    const tick = setInterval(() => {
+      $('status').textContent = `Working · ${Math.round((Date.now() - started) / 1000)}s · no chunking, no retrieval`;
+    }, 1000);
+    try {
+      const resp = await fetch('/api/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: $('q').value }),
+      });
+      const res = await resp.json();
+      if (!resp.ok) throw new Error(res.detail || res.error || `HTTP ${resp.status}`);
+      $('ragOut').textContent = (res.rag_top_chunks || []).join('\n\n---\n\n') || 'No chunk shares a term with the question.';
+      $('savOut').textContent = res.savant_answer || '(empty answer)';
+      const t = res.telemetry || {};
+      const hit = t.prompt_tokens ? (100 * t.cached_tokens / t.prompt_tokens).toFixed(1) : '0.0';
+      $('telem').innerHTML =
+        `<span>Prompt <b>${fmt(t.prompt_tokens)}</b></span>` +
+        `<span>Cached <b>${fmt(t.cached_tokens)}</b> (${hit}%)</span>` +
+        `<span>TTFT <b>${((t.ttft_ms || 0) / 1000).toFixed(1)}s</b></span>` +
+        `<span>Total <b>${((t.total_duration_ms || 0) / 1000).toFixed(1)}s</b></span>` +
+        `<span class="cost">Est. cost <b>$${(t.estimated_cost_usd || 0).toFixed(4)}</b></span>`;
+      $('status').textContent = `Done in ${Math.round((Date.now() - started) / 1000)}s`;
+    } catch (e) {
+      $('savOut').textContent = `The query failed: ${e.message}`;
+      $('status').innerHTML = `<span class="err">Query failed</span>`;
+    } finally {
+      clearInterval(tick);
+      btn.disabled = false;
+    }
+  }
+
+  loadStats();
+</script>
+</body>
+</html>
