@@ -4,9 +4,10 @@ mod source;
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::State,
-    http::StatusCode,
-    response::Html,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
@@ -246,18 +247,13 @@ async fn main() -> Result<()> {
                 }),
                 bundle_path: bundle,
             });
-            let app = Router::new()
-                .route("/", get(ui_index))
-                .route("/api/stats", get(api_stats))
-                .route("/api/pack", post(api_pack))
-                .route("/api/compare", post(api_compare))
-                .with_state(state);
-
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            println!("Omniscience Web Dashboard running at http://{addr}");
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .with_context(|| format!("could not bind {addr}"))?;
+            let addr = listener.local_addr()?;
+            println!("Omniscience Web Dashboard running at http://{addr}");
+            let app = dashboard(state, addr.port());
             axum::serve(listener, app).await?;
         }
     }
@@ -297,6 +293,54 @@ struct CompareResponse {
     rag_top_chunks: Vec<String>,
     savant_answer: String,
     telemetry: TelemetryReport,
+}
+
+fn dashboard(state: Arc<AppState>, port: u16) -> Router {
+    Router::new()
+        .route("/", get(ui_index))
+        .route("/api/stats", get(api_stats))
+        .route("/api/pack", post(api_pack))
+        .route("/api/compare", post(api_compare))
+        .layer(middleware::from_fn_with_state(port, local_only))
+        .with_state(state)
+}
+
+/// True when a request names this dashboard as its host and, if it says where it came from,
+/// comes from the dashboard's own page. /api/pack clones and reads whatever it is given and
+/// /api/compare sends the bundle to a paid API, so a web page the user happens to visit must
+/// not be able to drive either (DNS rebinding or a cross-site POST).
+fn request_is_local(headers: &HeaderMap, port: u16) -> bool {
+    let allowed = [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ];
+    let is_allowed = |v: &str| allowed.iter().any(|h| h.eq_ignore_ascii_case(v));
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_allowed);
+    let origin_ok = match headers.get(header::ORIGIN) {
+        None => true,
+        Some(v) => v
+            .to_str()
+            .ok()
+            .and_then(|o| o.strip_prefix("http://"))
+            .is_some_and(is_allowed),
+    };
+    host_ok && origin_ok
+}
+
+async fn local_only(State(port): State<u16>, req: Request, next: Next) -> Response {
+    if request_is_local(req.headers(), port) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "forbidden"})),
+        )
+            .into_response()
+    }
 }
 
 async fn ui_index() -> Html<&'static str> {
@@ -547,6 +591,96 @@ mod tests {
         assert!(
             text.contains("limit 1000 requested, packed to 950")
                 && text.contains("warning: trace t.ndjson")
+        );
+    }
+
+    fn headers(host: Option<&str>, origin: Option<&str>) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        if let Some(host) = host {
+            h.insert(header::HOST, host.parse().unwrap());
+        }
+        if let Some(origin) = origin {
+            h.insert(header::ORIGIN, origin.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn the_dashboard_answers_only_its_own_host_and_origin() {
+        for (host, origin) in [
+            ("127.0.0.1:7777", None),
+            ("localhost:7777", None),
+            ("[::1]:7777", None),
+            ("127.0.0.1:7777", Some("http://127.0.0.1:7777")),
+            ("localhost:7777", Some("http://localhost:7777")),
+        ] {
+            assert!(
+                request_is_local(&headers(Some(host), origin), 7777),
+                "{host} {origin:?}"
+            );
+        }
+        for (host, origin) in [
+            (None, None),
+            (Some("evil.example:7777"), None),
+            (Some("127.0.0.1:8888"), None),
+            (Some("127.0.0.1"), None),
+            (Some("127.0.0.1:7777"), Some("http://evil.example")),
+            (Some("127.0.0.1:7777"), Some("https://127.0.0.1:7777")),
+            (Some("127.0.0.1:7777"), Some("null")),
+            (
+                Some("127.0.0.1:7777"),
+                Some("http://127.0.0.1:7777.evil.example"),
+            ),
+        ] {
+            assert!(
+                !request_is_local(&headers(host, origin), 7777),
+                "{host:?} {origin:?}"
+            );
+        }
+    }
+
+    /// Drives the real router over a socket, so the guard is known to sit in front of the
+    /// pack route and not only in a helper.
+    #[tokio::test]
+    async fn a_rebound_or_cross_site_pack_request_is_refused_before_it_runs() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let state = Arc::new(AppState {
+            served: RwLock::new(Served {
+                bundle: load_ui_bundle(None).unwrap(),
+                rag: ChunkedRagIndex::build("", bench::CHUNK_CHARS),
+            }),
+            bundle_path: None,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, dashboard(state, port)).await });
+
+        let status = |host: String, origin: Option<&'static str>| async move {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let body = r#"{"url":""}"#;
+            let origin = origin
+                .map(|o| format!("Origin: {o}\r\n"))
+                .unwrap_or_default();
+            let req = format!(
+                "POST /api/pack HTTP/1.1\r\nHost: {host}\r\n{origin}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).await.unwrap();
+            out.split_whitespace().nth(1).unwrap().to_string()
+        };
+
+        // An empty url reaches the handler and is rejected there with 400; a foreign host
+        // or origin never gets that far.
+        assert_eq!(status(format!("127.0.0.1:{port}"), None).await, "400");
+        assert_eq!(status(format!("evil.example:{port}"), None).await, "403");
+        assert_eq!(
+            status(format!("127.0.0.1:{port}"), Some("http://evil.example")).await,
+            "403"
         );
     }
 }
