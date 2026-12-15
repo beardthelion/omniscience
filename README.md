@@ -2,6 +2,30 @@
 
 A Rust tool that packs a repository, its host-linked Cargo dependencies, its git history and agent run logs into one XML context bundle (`.omni`), then sends that bundle in a single request to SubQ Savant 1.4 (`subq-savant-1.4`) for cross-layer forensic questions. Built for SubQ ContextMax.
 
+## 3.4M tokens of a real repository, one request
+
+On 2026-12-13, on a 4-vCPU Linux box, Omniscience packed `Twigpine/node` (a Rust workspace: 783 commits, 326 files, 626 dependency crates) into a 3,419,809-token bundle and asked SubQ Savant 1.4 questions about it, the whole bundle in each request.
+
+The answers were checkable. Asked what changed in one file over the last 30 commits, the model named the only commit that touched it (`f92c6564`) and the current line numbers of three functions, which `git log` and `grep` confirm. That answer needs the git history and the current workspace together.
+
+| | |
+| :--- | :--- |
+| Pack at the default limit | 3,419,809 tokens, 49.5 s, 155 MiB peak RSS |
+| First question | 3,591,684 prompt tokens, 98.3 s to first token, 215.8 s total |
+| Second question, same bundle | 0 cached tokens, 168.9 s to first token |
+| Third question, same bundle, later | 3,591,680 of 3,591,685 cached (100%), 15.5 s to first token, 114.2 s total |
+| Second question, a 500k bundle | 496,468 prompt tokens, 100% cached, 3.4 s to first token |
+
+At SubQ's listed rates ($0.10 per 1M input tokens, $0.01 per 1M cached, $0.50 per 1M output) that is about $0.36 per question at 3.59M tokens uncached. The first two questions came back with nothing cached, a later one was fully cached at about $0.04, so the cache at that size is real but not dependable right after a call. At 500k the repeat was fully cached, about $0.006. Asked at 500k about peer authentication, the model answered what it could and named the files that had been truncated out of the bundle.
+
+`docs/DEMO.md` has the commands behind these numbers.
+
+## Why retrieval can't do this
+
+The questions Omniscience is for span layers. "What changed in this file over the last 30 commits, and what does the code look like now" needs the git history and the current workspace in the same view; "is this vulnerable crate reachable from our code" needs the workspace and the dependency source together. A retriever returns the chunks that share words with the question, and the chunk that closes the case often shares none. The benchmark below shows it: the two scenarios BM25 misses are the ones whose anchors sit in a different layer from the question's words (a trace step plus a CI workflow line for Silent Capability Escalation; a workspace line plus a dependency crate version for Cross-Crate Retry Storm). Savant, reading the whole bundle, cited every anchor in all five. That is the long-context use the entry rests on: one request over workspace, dependencies, history and traces at once, at a size (3.4M tokens) no small-context model can take.
+
+The clip below shows the pack-then-ask flow on a smaller repository; the figures above are from the 3.4M run.
+
 ![Terminal demo: omni pack, then a live question over the bundle](docs/media/demo.gif)
 
 [`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
@@ -10,7 +34,7 @@ A Rust tool that packs a repository, its host-linked Cargo dependencies, its git
 
 ![Omniscience dashboard: layer composition with coverage bars, question, and the baseline beside Savant](docs/media/ui.png)
 
-Status: the packer, the offline benchmark and the CLI are tested. The SubQ calls are not exercised by any test here; they need your own `SUBQ_API_KEY`. Context size, retrieval accuracy and price figures about SubQ below are SubQ's published claims, not something this repo measures.
+Status: the packer, the offline benchmark and the CLI are tested. The SubQ calls are not exercised by the test suite; they need your own `SUBQ_API_KEY`. The SubQ figures in this README (token counts, latency, cache hits, benchmark scores, cost) were measured on live runs on 2026-12-13 and are dated where they appear; prices are SubQ's listed rates.
 
 ## What it does
 
@@ -58,29 +82,25 @@ cargo run --release --bin omni -- ui --bundle /tmp/bundle.omni
 
 Keep the output file outside the repo being packed.
 
-For a private repository, set `GITHUB_TOKEN` (or `OMNI_GIT_TOKEN`). It is handed to git through an askpass-style credential helper, so it never lands in the clone's `.git/config` and never ends up in the bundle.
+For a private repository, set `GITHUB_TOKEN` (or `OMNI_GIT_TOKEN`). It is handed to git through a credential helper scoped to `https://github.com`, so it is only ever sent to GitHub over https, never lands in the clone's `.git/config` and never ends up in the bundle. Other hosts and plain http URLs are cloned without it.
 
-## Measured
-
-`docs/DEMO.md` has the commands behind these numbers.
-
-On 2026-12-13, on a 4-vCPU Linux box, packing `Twigpine/node` (a Rust workspace: 783 commits, 326 files, 626 dependency crates) and asking SubQ Savant 1.4 questions about the bundle:
-
-| | |
-| :--- | :--- |
-| Pack at the default limit | 3,419,809 tokens, 49.5 s, 155 MiB peak RSS |
-| First question | 3,591,684 prompt tokens, 98.3 s to first token, 215.8 s total |
-| Second question, same bundle | 0 cached tokens, 168.9 s to first token |
-| Third question, same bundle, later | 3,591,680 of 3,591,685 cached (100%), 15.5 s to first token, 114.2 s total |
-| Second question, a 500k bundle | 496,468 prompt tokens, 100% cached, 3.4 s to first token |
-
-At the assumed rates that is about $0.36 per question at 3.59M tokens uncached. The first two questions came back with nothing cached, a later one was fully cached at about $0.04, so the cache at that size is real but not dependable right after a call. At 500k the repeat was fully cached, about $0.006.
-
-The 3.59M answers were checkable: asked what changed in one file over the last 30 commits, the model named the only commit that touched it (`f92c6564`) and the current line numbers of three functions, which `git log` and `grep` confirm. Asked at 500k about peer authentication, it answered what it could and named the files that had been truncated out of the bundle.
+The dashboard answers only requests addressed to 127.0.0.1, localhost or [::1] on its own port, and refuses any cross-site Origin, so a web page you visit cannot make it pack or query anything.
 
 ## Benchmark
 
-`omni bench` plants five facts across the four layers of a generated bundle, among filler and look-alike distractors, and checks which anchors (file:line, commit, crate@version, trace step) a retriever's top 5 chunks contain. The retriever is BM25 over structure-aware chunks of about 2048 characters that carry their path, crate, commit or step. It is lexical only, with no embeddings or reranker, so it is a baseline, not a ceiling for retrieval. Offline it passes 3 of 5 scenarios; the table shows the smallest k that covers each. The Savant column is empty unless you run `--live`, and the planted queries and facts share an author, so this says little about real repositories.
+`omni bench` plants five facts across the four layers of a generated bundle, among filler and look-alike distractors, and checks which anchors (file:line, commit, crate@version, trace step) a retriever's top 5 chunks contain. The retriever is BM25 over structure-aware chunks of about 2048 characters that carry their path, crate, commit or step. It is lexical only, with no embeddings or reranker, so it is a baseline, not a ceiling for retrieval. Offline it passes 3 of 5 scenarios; the table shows the smallest k that covers each. `omni bench` reports the Savant column as "not run" unless you pass `--live`.
+
+Measured on 2026-12-13 with `subq-savant-1.4`, the whole bundle (636,392 o200k tokens, about 651k by SubQ's count) sent with each question. Savant scored 3/3 in every scenario on both of two live runs.
+
+| Scenario | BM25 top-5 | k for all | Savant 1.4 |
+| :--- | :--- | :--- | :--- |
+| The Reverted Deadlock | 3/3 PASS | 3 | 3/3 PASS |
+| Transitive CVE Reachability | 3/3 PASS | 4 | 3/3 PASS |
+| Silent Capability Escalation | 1/3 FAIL | >50 | 3/3 PASS |
+| The Ghost Configuration | 3/3 PASS | 2 | 3/3 PASS |
+| Cross-Crate Retry Storm | 1/3 FAIL | >50 | 3/3 PASS |
+
+Each live run is five calls, about $0.16 when three of them hit the prefix cache and about $0.33 when none did, at the rates above. The planted queries and facts share an author, so this says little about real repositories; the 3.4M run at the top is the real-repository evidence.
 
 ## Cargo.lock
 
