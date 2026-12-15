@@ -77,20 +77,26 @@ pub fn resolve(input: &str, keep: Option<&Path>) -> Result<RepoSource> {
     })
 }
 
+/// The only place a clone token is ever sent: GitHub, over https. A token offered to any
+/// host that answers 401 would hand it to whoever runs that host, and over plain http to
+/// anyone on the path as well.
+fn token_allowed_for(url: &str) -> bool {
+    let Some(rest) = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| &url[8..])
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.eq_ignore_ascii_case("github.com")
+}
+
 fn clone(url: &str, dest: &Path) -> Result<()> {
-    let mut cmd = Command::new("git");
-    // Never sit waiting on a username prompt in a non-interactive run.
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
-    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("OMNI_GIT_TOKEN")) {
-        // A token in the URL is written to .git/config and then packed with the history
-        // layer. The helper reads it from the environment instead, so it is never on disk.
-        cmd.env("OMNI_CLONE_TOKEN", token);
-        cmd.arg("-c").arg(
-            "credential.helper=!f() { echo username=x-access-token; echo \"password=$OMNI_CLONE_TOKEN\"; }; f",
-        );
-    }
-    cmd.arg("clone").arg("--quiet").arg("--").arg(url).arg(dest);
-    let out = cmd
+    let token = std::env::var("GITHUB_TOKEN")
+        .or_else(|_| std::env::var("OMNI_GIT_TOKEN"))
+        .ok();
+    let out = clone_command(url, dest, token.as_deref())
         .output()
         .with_context(|| "could not run git; is it installed?")?;
     if !out.status.success() {
@@ -101,6 +107,23 @@ fn clone(url: &str, dest: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn clone_command(url: &str, dest: &Path, token: Option<&str>) -> Command {
+    let mut cmd = Command::new("git");
+    // Never sit waiting on a username prompt in a non-interactive run.
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(token) = token.filter(|_| token_allowed_for(url)) {
+        // A token in the URL is written to .git/config and then packed with the history
+        // layer. The helper reads it from the environment instead, so it is never on disk.
+        // It is scoped to https://github.com, so a redirect elsewhere never sees it either.
+        cmd.env("OMNI_CLONE_TOKEN", token);
+        cmd.arg("-c").arg(
+            "credential.https://github.com.helper=!f() { echo username=x-access-token; echo \"password=$OMNI_CLONE_TOKEN\"; }; f",
+        );
+    }
+    cmd.arg("clone").arg("--quiet").arg("--").arg(url).arg(dest);
+    cmd
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -214,5 +237,108 @@ mod tests {
         let config = fs::read_to_string(src.path().join(".git/config")).unwrap();
         unsafe { std::env::remove_var("GITHUB_TOKEN") };
         assert!(!config.contains("ghp_secret_do_not_leak"), "{config}");
+    }
+
+    #[test]
+    fn only_github_over_https_gets_the_token() {
+        for url in [
+            "https://github.com/beardthelion/omniscience",
+            "https://github.com/beardthelion/omniscience.git",
+            "HTTPS://GitHub.com/beardthelion/omniscience",
+        ] {
+            assert!(token_allowed_for(url), "{url}");
+        }
+        for url in [
+            "http://github.com/beardthelion/omniscience",
+            "https://github.com.evil.example/x",
+            "https://evil.example/github.com/x",
+            "https://user@github.com/x",
+            "https://github.com:8443/x",
+            "https://gist.github.com/x",
+            "http://127.0.0.1:8765/x.git",
+            "git@github.com:beardthelion/omniscience.git",
+            "ssh://git@github.com/beardthelion/omniscience",
+            "git://github.com/beardthelion/omniscience",
+            "file:///tmp/x",
+        ] {
+            assert!(!token_allowed_for(url), "{url}");
+        }
+    }
+
+    fn has_token_helper(cmd: &Command) -> bool {
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        let envs: Vec<_> = cmd.get_envs().map(|(k, _)| k.to_string_lossy()).collect();
+        args.iter().any(|a| a.contains("OMNI_CLONE_TOKEN"))
+            || envs.iter().any(|k| k == "OMNI_CLONE_TOKEN")
+    }
+
+    #[test]
+    fn the_helper_is_scoped_to_github_and_only_added_for_it() {
+        let dest = Path::new("/nonexistent/dest");
+        let github = clone_command("https://github.com/o/r", dest, Some("t"));
+        assert!(has_token_helper(&github));
+        let scoped = github.get_args().any(|a| {
+            a.to_string_lossy()
+                .starts_with("credential.https://github.com.helper=")
+        });
+        assert!(scoped, "the helper must not be a bare credential.helper");
+
+        for url in ["http://127.0.0.1:1/x.git", "https://example.invalid/x.git"] {
+            assert!(
+                !has_token_helper(&clone_command(url, dest, Some("t"))),
+                "{url}"
+            );
+        }
+        assert!(!has_token_helper(&clone_command(
+            "https://github.com/o/r",
+            dest,
+            None
+        )));
+    }
+
+    /// A plain-http server that answers every request with a Basic auth challenge and
+    /// reports whether any request came back carrying credentials.
+    #[test]
+    fn a_401_over_http_never_receives_the_token() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    let _ = seen_tx.send(line.clone());
+                    line.clear();
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let url = format!("http://127.0.0.1:{port}/o/r.git");
+        let out = clone_command(&url, &tmp.path().join("repo"), Some("FAKE-TOKEN"))
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+
+        let headers: Vec<String> = seen_rx.try_iter().collect();
+        assert!(
+            headers.iter().any(|h| h.starts_with("GET ")),
+            "git never reached the server: {headers:?}"
+        );
+        assert!(
+            !headers
+                .iter()
+                .any(|h| h.to_ascii_lowercase().starts_with("authorization:")),
+            "credentials were sent: {headers:?}"
+        );
     }
 }
