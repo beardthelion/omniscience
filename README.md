@@ -24,7 +24,7 @@ At SubQ's listed rates ($0.10 per 1M input tokens, $0.01 per 1M cached, $0.50 pe
 
 The questions Omniscience is for span layers. "What changed in this file over the last 30 commits, and what does the code look like now" needs the git history and the current workspace in the same view; "is this vulnerable crate reachable from our code" needs the workspace and the dependency source together. A retriever returns the chunks that share words with the question, and the chunk that closes the case often shares none. The benchmark below shows it: the two scenarios BM25 misses are the ones whose anchors sit in a different layer from the question's words (a trace step plus a CI workflow line for Silent Capability Escalation; a workspace line plus a dependency crate version for Cross-Crate Retry Storm). Savant, reading the whole bundle, cited every anchor in all five. That is the long-context use the entry rests on: one request over workspace, dependencies, history and traces at once, at a size (3.4M tokens) no small-context model can take.
 
-The clip below shows the pack-then-ask flow on a smaller repository; the figures above are from the 3.4M run.
+The clip below shows the pack-then-ask flow on this repository packed into its own 3.4M-token bundle.
 
 ![Terminal demo: omni pack, then a live question over the bundle](docs/media/demo.gif)
 
