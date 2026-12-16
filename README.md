@@ -90,7 +90,7 @@ The dashboard answers only requests addressed to 127.0.0.1, localhost or [::1] o
 
 `omni bench` plants five facts across the four layers of a generated bundle, among filler and look-alike distractors, and checks which anchors (file:line, commit, crate@version, trace step) a retriever's top 5 chunks contain. The retriever is BM25 over structure-aware chunks of about 2048 characters that carry their path, crate, commit or step. It is lexical only, with no embeddings or reranker, so it is a baseline, not a ceiling for retrieval. Offline it passes 3 of 5 scenarios; the table shows the smallest k that covers each. `omni bench` reports the Savant column as "not run" unless you pass `--live`.
 
-Measured on 2026-12-13 with `subq-savant-1.4`, the whole bundle (636,392 o200k tokens, about 651k by SubQ's count) sent with each question. Savant scored 3/3 in every scenario on both of two live runs.
+Measured on 2026-12-13 with `subq-savant-1.4`, the whole bundle (636,392 o200k tokens, about 651k by SubQ's count) sent with each question. Savant scored 3/3 in every scenario on both of two live runs. A third live run on 2026-12-15 scored 3/3 in every scenario again, while BM25 top-5 covered every anchor in only 3 of the 5.
 
 | Scenario | BM25 top-5 | k for all | Savant 1.4 |
 | :--- | :--- | :--- | :--- |
