@@ -30,7 +30,7 @@ The clip below shows the pack-then-ask flow on a smaller repository; the figures
 
 [`demo.mp4`](docs/media/demo.mp4) is the same recording at full quality.
 
-`omni ui` opens the dashboard below on 127.0.0.1 (`ui.mp4` shows it in motion).
+`omni ui` opens the dashboard below on 127.0.0.1 ([`ui.mp4`](docs/media/ui.mp4) shows it in motion).
 
 ![Omniscience dashboard: layer composition with coverage bars, question, and the baseline beside Savant](docs/media/ui.png)
 
